@@ -45,6 +45,13 @@ class CollectorScriptTest {
     }
 
     @Test
+    fun `the working set is trimmed once after the startup garbage is collected`() {
+        val gc = script.indexOf("[System.GC]::WaitForPendingFinalizers()")
+        val trim = script.indexOf("[WsTrim]::Run()")
+        assertTrue("trim missing or before the GC", gc > 0 && trim > gc)
+    }
+
+    @Test
     fun `script is plain ASCII outside comments`() {
         // Windows PowerShell 5.1 reads a BOM-less script as the ANSI code page.
         val bad = script.lines().withIndex().filter { (_, l) ->

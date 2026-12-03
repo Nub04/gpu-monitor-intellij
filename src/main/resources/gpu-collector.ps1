@@ -134,6 +134,17 @@ public static class DxgiEnum {
     }
 }
 
+// Returns the pages the startup left resident (counter query expansion, the
+// C# compile, NVML's driver libraries) to the OS once, after the first sample.
+// Measured: working set about 130 MB -> about 50 MB after 150 samples, with no
+// rise in steady CPU. Private bytes are unchanged: this frees RAM, not commit.
+public static class WsTrim {
+    [DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr h);
+    public static bool Run() {
+        try { return EmptyWorkingSet(System.Diagnostics.Process.GetCurrentProcess().Handle); } catch (Exception) { return false; }
+    }
+}
+
 // NVIDIA figures straight from NVML, the library nvidia-smi itself wraps.
 // Spawning nvidia-smi.exe every sample cost ~40 ms of CPU and one process
 // creation every 2 s for as long as the IDE was open.
@@ -654,6 +665,7 @@ Get-Counter -Counter $paths -SampleInterval $intervalSec -MaxSamples ([int]::Max
             [System.GC]::Collect()
             [System.GC]::WaitForPendingFinalizers()
             [System.GC]::Collect()
+            try { [void][WsTrim]::Run() } catch {}
         }
     }
 
