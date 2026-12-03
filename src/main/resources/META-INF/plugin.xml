@@ -1,0 +1,21 @@
+<idea-plugin>
+    <id>com.nubaid.gpu-monitor</id>
+    <name>GPU Monitor</name>
+    <vendor url="https://github.com/Nub04/gpu-monitor-intellij">Nubayat Ahmed</vendor>
+    <description><![CDATA[
+        Live monitoring of integrated and discrete GPUs: utilization, VRAM, temperature,
+        power draw, core/memory clocks, fan speed, and per-process GPU usage
+        (nvidia-smi style). Status bar readout plus a dashboard tool window.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="GPU Monitor"
+                    anchor="bottom"
+                    icon="AllIcons.Debugger.Overhead"
+                    factoryClass="com.nubaid.gpumonitor.GpuToolWindowFactory"/>
+        <statusBarWidgetFactory id="GpuMonitorWidget"
+                                implementation="com.nubaid.gpumonitor.GpuStatusBarWidgetFactory"/>
+    </extensions>
+</idea-plugin>
