@@ -1,0 +1,62 @@
+package com.nubaid.gpumonitor
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/** Runs against fake children started with /bin/sh; nothing else is ever signalled. */
+class LineProcessTest {
+
+    @Before
+    fun needsShell() = assumeTrue(File("/bin/sh").canExecute())
+
+    private fun sh(script: String) = listOf("/bin/sh", "-c", script)
+
+    @Test(timeout = 20_000)
+    fun `a child that floods stderr still delivers its stdout lines`() {
+        // 1 MB on stderr is far past any pipe buffer. With stderr piped but never
+        // read, the child blocks on that write and "hello" never arrives.
+        val lines = LinkedBlockingQueue<String>()
+        val lp = LineProcess(
+            sh("head -c 1048576 /dev/zero | tr '\\000' x >&2; echo hello; sleep 30"),
+            "test-reader", onLine = { lines.add(it) }, onExit = {},
+        )
+        try {
+            assertEquals("hello", lines.poll(10, TimeUnit.SECONDS))
+        } finally {
+            lp.stop()
+        }
+    }
+
+    @Test(timeout = 20_000)
+    fun `exit of the child is reported with its lifetime`() {
+        val exited = LinkedBlockingQueue<Long>()
+        val lines = LinkedBlockingQueue<String>()
+        LineProcess(sh("echo a; echo b"), "test-reader", onLine = { lines.add(it) }, onExit = { exited.add(it) })
+        val lived = exited.poll(10, TimeUnit.SECONDS)
+        assertTrue("onExit not called", lived != null && lived >= 0)
+        assertEquals(listOf("a", "b"), listOf(lines.poll(1, TimeUnit.SECONDS), lines.poll(1, TimeUnit.SECONDS)))
+    }
+
+    @Test(timeout = 20_000)
+    fun `stop ends the child and is not reported as an exit`() {
+        val started = CountDownLatch(1)
+        val exited = CountDownLatch(1)
+        val lp = LineProcess(
+            sh("echo up; exec sleep 60"), "test-reader",
+            onLine = { started.countDown() }, onExit = { exited.countDown() },
+        )
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+        lp.stop()
+        assertFalse("child still alive after stop()", lp.process.isAlive)
+        assertFalse("deliberate stop reported as a crash", exited.await(1, TimeUnit.SECONDS))
+        lp.stop() // idempotent
+    }
+}

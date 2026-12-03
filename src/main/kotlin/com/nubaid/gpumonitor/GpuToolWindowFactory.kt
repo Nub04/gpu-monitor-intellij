@@ -200,7 +200,7 @@ class GpuDashboardPanel : JPanel(BorderLayout()), Disposable {
         }
         add(JBScrollPane(column), BorderLayout.CENTER)
 
-        GpuMonitorService.getInstance().addListener(this) { snap ->
+        GpuMonitorService.getInstance().addListener(this, wantsProcesses = true) { snap ->
             // One runnable in flight, newest snapshot wins; expired once the
             // panel's Content is disposed, so a closed tool window is not kept
             // reachable by queued lambdas.

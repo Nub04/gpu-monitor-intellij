@@ -21,7 +21,14 @@ dependencies {
     // ship in lib/. Jars in lib/ are an unversioned implementation detail, not
     // plugin API; when one is relocated or shaded this would fail at runtime
     // with NoClassDefFoundError during service construction.
-    implementation("com.google.code.gson:gson:2.11.0")
+    implementation("com.google.code.gson:gson:2.11.0") {
+        // Compile-time annotations only; nothing reads them at run time.
+        exclude(group = "com.google.errorprone", module = "error_prone_annotations")
+    }
+
+    // Plain JUnit 4 unit tests for the platform-free parts (parsing, the
+    // collector process wrapper, the start/stop supervisor).
+    testImplementation("junit:junit:4.13.2")
 }
 
 intellijPlatform {
@@ -36,4 +43,8 @@ intellijPlatform {
 
 kotlin {
     jvmToolchain(21)
+}
+
+tasks.test {
+    maxHeapSize = "256m"
 }
