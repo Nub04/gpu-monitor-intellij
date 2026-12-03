@@ -633,6 +633,14 @@ Get-Counter -Counter $paths -SampleInterval $intervalSec -MaxSamples ([int]::Max
         $sw.Restart()
         if (-not (Write-Snapshot -samples @($_.CounterSamples) -sampleMs $elapsed)) { exit 0 }
         if (-not (Test-ParentAlive)) { exit 0 }
+        if (-not $script:Trimmed) {
+            # Opening the counter query leaves tens of MB of garbage behind;
+            # collect it once so it is not carried for the whole session.
+            $script:Trimmed = $true
+            [System.GC]::Collect()
+            [System.GC]::WaitForPendingFinalizers()
+            [System.GC]::Collect()
+        }
     }
 
 # Falling out of the pipeline means the query failed to open at all (no GPU
