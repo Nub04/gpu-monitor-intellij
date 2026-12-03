@@ -20,6 +20,11 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 internal class SnapshotHub {
 
+    companion object {
+        /** What [clear] delivers: no adapters, which the widget shows as "n/a". */
+        val NO_READING = GpuSnapshot()
+    }
+
     class Listener(val wantsProcesses: () -> Boolean, val onSnapshot: (GpuSnapshot) -> Unit)
 
     private val listeners = CopyOnWriteArrayList<Listener>()
@@ -40,9 +45,15 @@ internal class SnapshotHub {
 
     fun wantsProcesses(): Boolean = listeners.any { runCatching { it.wantsProcesses() }.getOrDefault(false) }
 
-    /** Forget the last reading; called once a source has stopped. */
+    /**
+     * Forget the last reading and tell the listeners there is none; called
+     * once a source has stopped. Resetting [latest] alone only helped the next
+     * listener: an open status bar and dashboard kept the last figures on
+     * screen, as if live, after the supervisor gave up on a crashing collector.
+     */
     fun clear() {
         latest = null
+        for (l in listeners) runCatching { l.onSnapshot(NO_READING) }
     }
 
     fun removeAll() {
