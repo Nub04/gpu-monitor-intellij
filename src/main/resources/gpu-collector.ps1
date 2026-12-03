@@ -1,7 +1,8 @@
 # GPU Monitor - shared Windows collector
 # Streams one JSON snapshot per line to stdout every -IntervalMs milliseconds.
 # Adapter identity via DXGI (exact LUID mapping), stats via GPU performance
-# counters (all adapters incl. integrated), NVIDIA extras via nvidia-smi.
+# counters (all adapters incl. integrated), NVIDIA extras via NVML (nvidia-smi
+# only when nvml.dll cannot be loaded).
 param(
     [int]$IntervalMs = 2000,
     [switch]$Once,
@@ -23,6 +24,9 @@ param(
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
+# A monitor must never compete with the IDE it is reporting on, least of all
+# during startup, when opening the counter query costs several CPU-seconds.
+try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal' } catch {}
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 $EngRe  = 'luid_(0x[0-9A-Fa-f]+_0x[0-9A-Fa-f]+)_phys_(\d+)_.*engtype_(.+)$'
@@ -34,7 +38,18 @@ function Get-NumOrNull([string]$v) {
     return $null
 }
 
+# Raw LUID strings repeat across every sample, so normalise each one once.
+$script:CanonLuidCache = @{}
+
 function Get-CanonLuid([string]$raw) {
+    $hit = $script:CanonLuidCache[$raw]
+    if ($null -ne $hit) { return $hit }
+    $canon = ConvertTo-CanonLuid $raw
+    $script:CanonLuidCache[$raw] = $canon
+    return $canon
+}
+
+function ConvertTo-CanonLuid([string]$raw) {
     # Normalize any '0xHIGH_0xLOW' (any padding/case) to unpadded 'high_low'
     $parts = $raw.ToLower() -split '_'
     if ($parts.Count -ne 2) { return $raw.ToLower() }
@@ -50,6 +65,7 @@ $DxgiSrc = @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 public struct DXGI_ADAPTER_DESC1 {
@@ -117,6 +133,82 @@ public static class DxgiEnum {
         return list;
     }
 }
+
+// NVIDIA figures straight from NVML, the library nvidia-smi itself wraps.
+// Spawning nvidia-smi.exe every sample cost ~40 ms of CPU and one process
+// creation every 2 s for as long as the IDE was open.
+public static class NvmlReader {
+    [StructLayout(LayoutKind.Sequential)] struct Util { public uint Gpu; public uint Memory; }
+    [StructLayout(LayoutKind.Sequential)] struct Mem1 { public ulong Total; public ulong Free; public ulong Used; }
+    [StructLayout(LayoutKind.Sequential)] struct Mem2 { public uint Version; public ulong Total; public ulong Reserved; public ulong Free; public ulong Used; }
+
+    [DllImport("nvml.dll", EntryPoint = "nvmlInit_v2")] static extern int Init();
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetCount_v2")] static extern int GetCount(out uint n);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetHandleByIndex_v2")] static extern int GetHandle(uint i, out IntPtr dev);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetName", CharSet = CharSet.Ansi)] static extern int GetName(IntPtr dev, StringBuilder name, uint len);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetUtilizationRates")] static extern int GetUtil(IntPtr dev, out Util u);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetMemoryInfo")] static extern int GetMem1(IntPtr dev, out Mem1 m);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetMemoryInfo_v2")] static extern int GetMem2(IntPtr dev, ref Mem2 m);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetTemperature")] static extern int GetTemp(IntPtr dev, int sensor, out uint t);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetPowerUsage")] static extern int GetPower(IntPtr dev, out uint mw);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetPowerManagementLimit")] static extern int GetPowerLimit(IntPtr dev, out uint mw);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetClockInfo")] static extern int GetClock(IntPtr dev, int type, out uint mhz);
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetFanSpeed")] static extern int GetFan(IntPtr dev, out uint pct);
+
+    static bool ready;
+    static bool mem2 = true;
+
+    public static bool Start() {
+        try { ready = Init() == 0; } catch (Exception) { ready = false; }
+        return ready;
+    }
+
+    static object Num(int rc, double v) { return rc == 0 ? (object)v : null; }
+
+    // One row per GPU, in nvidia-smi --query-gpu order:
+    // name, util, memUtil, memUsedMB, memTotalMB, tempC, powerW, powerLimitW,
+    // coreClockMHz, memClockMHz, fanPct. Unsupported fields are null.
+    public static List<object[]> Sample() {
+        var rows = new List<object[]>();
+        if (!ready) return rows;
+        uint n;
+        if (GetCount(out n) != 0) return rows;
+        for (uint i = 0; i < n; i++) {
+            IntPtr d;
+            if (GetHandle(i, out d) != 0) continue;
+            var name = new StringBuilder(96);
+            string nm = GetName(d, name, 96) == 0 ? name.ToString() : "NVIDIA GPU";
+            Util u; int urc = GetUtil(d, out u);
+            object used = null, total = null;
+            bool memDone = false;
+            if (mem2) {
+                try {
+                    var m = new Mem2();
+                    m.Version = (uint)Marshal.SizeOf(typeof(Mem2)) | (2u << 24);
+                    if (GetMem2(d, ref m) == 0) {
+                        used = Math.Round(m.Used / 1048576.0); total = Math.Round(m.Total / 1048576.0); memDone = true;
+                    }
+                } catch (EntryPointNotFoundException) { mem2 = false; }
+            }
+            if (!memDone) {
+                Mem1 m; if (GetMem1(d, out m) == 0) { used = Math.Round(m.Used / 1048576.0); total = Math.Round(m.Total / 1048576.0); }
+            }
+            uint t, pw, pl, sm, mc, fan;
+            int trc = GetTemp(d, 0, out t);
+            int prc = GetPower(d, out pw);
+            int plrc = GetPowerLimit(d, out pl);
+            int smrc = GetClock(d, 1, out sm);
+            int mcrc = GetClock(d, 2, out mc);
+            int frc = GetFan(d, out fan);
+            rows.Add(new object[] {
+                nm, Num(urc, u.Gpu), Num(urc, u.Memory), used, total,
+                Num(trc, t), Num(prc, Math.Round(pw / 1000.0, 2)), Num(plrc, Math.Round(pl / 1000.0, 2)),
+                Num(smrc, sm), Num(mcrc, mc), Num(frc, fan)
+            });
+        }
+        return rows;
+    }
+}
 '@
 $script:DxgiAddTypeErr = $null
 # -IgnoreWarnings: Windows PowerShell 5.1 compiles with warnings-as-errors, and
@@ -168,7 +260,30 @@ if ($cmd) { $NvExe = $cmd.Source }
 elseif (Test-Path "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe") { $NvExe = "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe" }
 elseif (Test-Path "$env:SystemRoot\System32\nvidia-smi.exe") { $NvExe = "$env:SystemRoot\System32\nvidia-smi.exe" }
 
+$script:UseNvml = $false
+try { $script:UseNvml = [NvmlReader]::Start() } catch { $script:UseNvml = $false }
+
 function Get-NvidiaRows {
+    if ($script:UseNvml) {
+        $rows = @()
+        try {
+            foreach ($r in [NvmlReader]::Sample()) {
+                $rows += [pscustomobject]@{
+                    name = [string]$r[0]
+                    util = $r[1]; memUtil = $r[2]
+                    memUsedMB = $r[3]; memTotalMB = $r[4]
+                    tempC = $r[5]; powerW = $r[6]
+                    powerLimitW = $r[7]
+                    coreClockMHz = $r[8]; memClockMHz = $r[9]
+                    fanPct = $r[10]
+                }
+            }
+            return ,$rows
+        } catch {
+            # Fall through to nvidia-smi for the rest of this session.
+            $script:UseNvml = $false
+        }
+    }
     if (-not $NvExe) { return @() }
     $q = 'index,name,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.mem,fan.speed'
     $lines = & $NvExe "--query-gpu=$q" '--format=csv,noheader,nounits' 2>$null
@@ -188,6 +303,28 @@ function Get-NvidiaRows {
         }
     }
     return ,$rows
+}
+
+# PID -> process name. Get-Process -Id walks the whole system process list on
+# every call, and the table used to call it once per GPU process per sample.
+# Names are now resolved with one enumeration, only when an unknown PID shows
+# up, and entries for PIDs that stopped using the GPU are dropped.
+$script:ProcNames = @{}
+
+function Get-ProcName([int]$procId) {
+    if (-not $script:ProcNames.ContainsKey($procId)) {
+        foreach ($gp in @(Get-Process -ErrorAction SilentlyContinue)) {
+            $script:ProcNames[$gp.Id] = $gp.ProcessName
+        }
+        if (-not $script:ProcNames.ContainsKey($procId)) { $script:ProcNames[$procId] = "pid $procId" }
+    }
+    return $script:ProcNames[$procId]
+}
+
+function Limit-ProcNameCache([object[]]$liveIds) {
+    $live = @{}
+    foreach ($i in $liveIds) { $live[[int]$i] = $true }
+    foreach ($k in @($script:ProcNames.Keys)) { if (-not $live.ContainsKey($k)) { $script:ProcNames.Remove($k) } }
 }
 
 # The counter paths this collector samples.
@@ -219,14 +356,18 @@ function Get-Snapshot {
 
     foreach ($s in $samples) {
         $inst = $s.InstanceName
-        $path = $s.Path
         $v = [double]$s.CookedValue
-        if ($inst -match 'engtype_') {
+        if ($inst.Contains('engtype_')) {
+            # Most of the ~1500 engine instances read 0 on an idle machine and
+            # add nothing to any sum below, so skip them before paying for the
+            # regex matches. LUIDs are still learned from the adapter-memory
+            # samples, which are always present.
+            if ($v -eq 0) { continue }
             if ($inst -match $EngRe) {
                 $luid = Get-CanonLuid $Matches[1]; $physByLuid[$luid] = [int]$Matches[2]; $et = $Matches[3]
                 if (-not $engByLuid.ContainsKey($luid)) { $engByLuid[$luid] = @{} }
                 $engByLuid[$luid][$et] = [double]$engByLuid[$luid][$et] + $v
-                if ($inst -match $PidRe) {
+                if ($Processes -and $inst -match $PidRe) {
                     $procId = [int]$Matches[1]
                     if (-not $procUtil.ContainsKey($procId)) { $procUtil[$procId] = @{} }
                     $procUtil[$procId][$et] = [double]$procUtil[$procId][$et] + $v
@@ -235,11 +376,11 @@ function Get-Snapshot {
         }
         elseif ($inst -match $PidRe) {
             $procId = [int]$Matches[1]
-            if ($path -notmatch 'shared') { $procMem[$procId] = [double]$procMem[$procId] + $v }
+            if ($s.Path -notmatch 'shared') { $procMem[$procId] = [double]$procMem[$procId] + $v }
         }
         elseif ($inst -match $LuidRe) {
             $luid = Get-CanonLuid $Matches[1]; $physByLuid[$luid] = [int]$Matches[2]
-            if ($path -match 'shared') { $shrByLuid[$luid] = [double]$shrByLuid[$luid] + $v }
+            if ($s.Path -match 'shared') { $shrByLuid[$luid] = [double]$shrByLuid[$luid] + $v }
             else { $dedByLuid[$luid] = [double]$dedByLuid[$luid] + $v }
         }
     }
@@ -250,9 +391,16 @@ function Get-Snapshot {
     $adapters = @()
     $i = 0
 
+    # LUIDs that the GPU counters know about. DXGI also lists adapters that no
+    # engine runs on (an indirect-display driver can show up as a second copy
+    # of the iGPU); those would sit in the status bar at 0% forever.
+    $counterLuids = @{}
+    foreach ($k in @($dedByLuid.Keys) + @($shrByLuid.Keys) + @($engByLuid.Keys)) { $counterLuids[$k] = $true }
+
     if ($DxgiAdapters.Count -gt 0) {
         foreach ($dx in $DxgiAdapters) {
             $luid = $dx.luidKey
+            if ($counterLuids.Count -gt 0 -and -not $counterLuids.ContainsKey($luid)) { continue }
             $engOut = @{}; $engMax = 0.0
             if ($engByLuid.ContainsKey($luid)) {
                 foreach ($k in @($engByLuid[$luid].Keys)) {
@@ -356,9 +504,12 @@ function Get-Snapshot {
         }
     }
 
-    # Per-process GPU usage (all vendors, Task Manager style: max engine type)
+    # Per-process GPU usage (all vendors, Task Manager style: max engine type).
+    # Only the dashboard shows it; without -Processes the tables above are empty
+    # anyway, so skip the work outright.
     $procs = @()
-    $ids = @(@($procUtil.Keys) + @($procMem.Keys) | Select-Object -Unique)
+    $ids = @()
+    if ($Processes) { $ids = @(@($procUtil.Keys) + @($procMem.Keys) | Select-Object -Unique) }
     foreach ($procId in $ids) {
         $u = 0.0
         if ($procUtil.ContainsKey($procId)) {
@@ -369,10 +520,7 @@ function Get-Snapshot {
         $memMB = 0
         if ($procMem.ContainsKey($procId)) { $memMB = [math]::Round($procMem[$procId] / 1MB, 0) }
         if ($u -lt 0.05 -and $memMB -lt 8) { continue }
-        $pname = $null
-        $gp = Get-Process -Id $procId -ErrorAction SilentlyContinue
-        if ($gp) { $pname = $gp.ProcessName }
-        if (-not $pname) { $pname = "pid $procId" }
+        $pname = Get-ProcName $procId
         $procs += [ordered]@{
             pid   = $procId
             name  = $pname
@@ -380,6 +528,7 @@ function Get-Snapshot {
             memMB = $memMB
         }
     }
+    if ($Processes) { Limit-ProcNameCache $ids }
     $procs = @($procs | Sort-Object -Property @{Expression={$_.util}; Descending=$true}, @{Expression={$_.memMB}; Descending=$true} | Select-Object -First 15)
 
     return [ordered]@{
@@ -398,6 +547,8 @@ if ($DebugDump) {
     foreach ($dx in $DxgiAdapters) {
         Write-Output ("name={0} | vendor={1} | vramMB={2} | luidKey={3}" -f $dx.name, $dx.vendor, $dx.vramMB, $dx.luidKey)
     }
+    Write-Output ('--- NVIDIA (' + $(if ($script:UseNvml) { 'NVML' } else { 'nvidia-smi' }) + ') ---')
+    foreach ($n in @(Get-NvidiaRows)) { Write-Output ($n | ConvertTo-Json -Compress) }
     Write-Output '--- Counter LUIDs (one sample) ---'
     $cd = Get-Counter -Counter '\GPU Engine(*)\Utilization Percentage','\GPU Adapter Memory(*)\Dedicated Usage','\GPU Adapter Memory(*)\Shared Usage' -ErrorAction SilentlyContinue
     $seen = @{}
@@ -435,8 +586,22 @@ function Write-Snapshot {
     return $true
 }
 
+# Hold a handle to the parent instead of looking it up by PID every sample:
+# Get-Process -Id enumerates every process on the system each time, and a
+# recycled PID would make a dead parent look alive.
+$script:ParentProc = $null
+if ($ParentPid -gt 0) {
+    try {
+        $script:ParentProc = [System.Diagnostics.Process]::GetProcessById($ParentPid)
+        $null = $script:ParentProc.Handle   # opens and caches the handle now
+    } catch { $script:ParentProc = $null }
+}
+
 function Test-ParentAlive {
     if ($ParentPid -le 0) { return $true }
+    if ($null -ne $script:ParentProc) {
+        try { return -not $script:ParentProc.HasExited } catch {}
+    }
     $alive = $null
     try { $alive = Get-Process -Id $ParentPid -ErrorAction SilentlyContinue } catch {}
     return [bool]$alive
