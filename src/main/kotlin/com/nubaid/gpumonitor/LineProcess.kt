@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit
  *   was still alive, no restart either.
  * - [onExit] fires once when stdout reaches end of stream, unless [stop] was
  *   called first; a deliberate stop is not a crash and must not be retried.
+ *   By then the child has exited or been ended.
  */
 internal class LineProcess(
     command: List<String>,
@@ -47,15 +48,31 @@ internal class LineProcess(
         }
         // Close our end of stdin too; otherwise each run leaks a pipe handle.
         runCatching { process.outputStream.close() }
-        if (!stopped) onExit(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt))
+        if (stopped) return
+        val livedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+        // End of stdout is not always the end of the child: one that closed
+        // its stdout, or a read that failed, leaves it running with nobody
+        // reading it. The supervisor takes onExit to mean the source is gone,
+        // starts a replacement and never stops this run, so end it here.
+        runCatching { if (!process.waitFor(EXIT_WAIT_MS, TimeUnit.MILLISECONDS)) terminate(2000) }
+        if (!stopped) onExit(livedMs)
     }
 
     /** Terminate the child. Safe to call more than once and from any thread. */
     fun stop(graceMs: Long = 2000) {
         stopped = true
+        terminate(graceMs)
+    }
+
+    private fun terminate(graceMs: Long) {
         runCatching { process.destroy() }
         runCatching {
             if (!process.waitFor(graceMs, TimeUnit.MILLISECONDS)) process.destroyForcibly()
         }
+    }
+
+    private companion object {
+        /** How long a child that closed stdout may take to exit by itself. */
+        const val EXIT_WAIT_MS = 500L
     }
 }

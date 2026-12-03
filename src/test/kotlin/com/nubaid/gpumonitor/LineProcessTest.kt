@@ -59,4 +59,22 @@ class LineProcessTest {
         assertFalse("deliberate stop reported as a crash", exited.await(1, TimeUnit.SECONDS))
         lp.stop() // idempotent
     }
+
+    @Test(timeout = 20_000)
+    fun `a child that closes its stdout but keeps running is ended before its exit is reported`() {
+        // The supervisor treats onExit as "the collector is gone" and never calls
+        // stop() on that run, so a child still running here would be left behind
+        // beside the replacement it is about to start.
+        val exited = CountDownLatch(1)
+        val lp = LineProcess(
+            sh("echo up; exec >&-; exec sleep 30"), "test-reader",
+            onLine = {}, onExit = { exited.countDown() },
+        )
+        try {
+            assertTrue("onExit not called", exited.await(10, TimeUnit.SECONDS))
+            assertFalse("child left running after its exit was reported", lp.process.isAlive)
+        } finally {
+            lp.stop()
+        }
+    }
 }
