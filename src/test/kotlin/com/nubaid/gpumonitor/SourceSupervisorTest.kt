@@ -199,6 +199,139 @@ class SourceSupervisorTest {
     }
 
     @Test
+    fun `a crash during the idle grace period still clears the last reading`() {
+        // The idle timer then finds nothing running, so it used to skip onStopped
+        // and the next listener was handed the dead run's snapshot.
+        val fake = FakeSources()
+        val demand = AtomicBoolean(true)
+        val stopped = AtomicInteger()
+        val sup = SourceSupervisor(
+            scheduler, hasDemand = demand::get, launch = fake::launch,
+            onStopped = { stopped.incrementAndGet() }, idleStopMs = 100, restartDelay = { 10L },
+        )
+        sup.demandChanged()
+        waitFor("launch") { fake.launches.get() == 1 }
+        demand.set(false); sup.demandChanged()
+        fake.exits[0](0L)
+        waitFor("onStopped") { stopped.get() >= 1 }
+        Thread.sleep(250) // the idle timer has fired by now
+        assertEquals(1, fake.launches.get())
+        assertFalse(sup.isActive)
+        sup.dispose()
+    }
+
+    @Test
+    fun `an idle stop during a restart back-off clears the last reading`() {
+        val fake = FakeSources()
+        val demand = AtomicBoolean(true)
+        val stopped = AtomicInteger()
+        val sup = SourceSupervisor(
+            scheduler, hasDemand = demand::get, launch = fake::launch,
+            onStopped = { stopped.incrementAndGet() }, idleStopMs = 50, restartDelay = { 60_000L },
+        )
+        sup.demandChanged()
+        waitFor("launch") { fake.launches.get() == 1 }
+        fake.exits[0](0L) // crash; the restart is a minute away
+        demand.set(false); sup.demandChanged()
+        waitFor("onStopped") { stopped.get() == 1 }
+        assertFalse(sup.isActive)
+        sup.dispose()
+    }
+
+    @Test
+    fun `giving up clears the last reading`() {
+        val fake = FakeSources()
+        val stopped = AtomicInteger()
+        val sup = SourceSupervisor(
+            scheduler, hasDemand = { true }, launch = fake::launch,
+            onStopped = { stopped.incrementAndGet() }, maxRestarts = 1, restartDelay = { 10L },
+        )
+        sup.demandChanged()
+        waitFor("launch") { fake.launches.get() == 1 }
+        fake.exits[0](0L)
+        waitFor("restart") { fake.launches.get() == 2 }
+        assertEquals("a crash with a restart pending is not a stop", 0, stopped.get())
+        fake.exits[1](0L)
+        waitFor("onStopped after giving up") { stopped.get() == 1 }
+        sup.dispose()
+    }
+
+    @Test
+    fun `a source that exits before its launch returns is not kept as running`() {
+        // exited() ran while there was no demand, before start() stored the
+        // handle; start() then kept the dead handle as the running source and
+        // returning demand never started a new one.
+        val demand = AtomicBoolean(true)
+        val launches = AtomicInteger()
+        val closes = AtomicInteger()
+        lateinit var sup: SourceSupervisor
+        sup = SourceSupervisor(
+            scheduler, hasDemand = demand::get,
+            launch = { exited ->
+                if (launches.incrementAndGet() == 1) {
+                    demand.set(false)
+                    exited(0L)
+                }
+                AutoCloseable { closes.incrementAndGet() }
+            },
+            idleStopMs = 60_000, restartDelay = { 10L },
+        )
+        sup.demandChanged()
+        waitFor("first launch") { launches.get() == 1 }
+        waitFor("dead handle discarded") { closes.get() == 1 }
+        demand.set(true)
+        sup.demandChanged()
+        waitFor("second launch") { launches.get() == 2 }
+        sup.dispose()
+    }
+
+    @Test
+    fun `after giving up, demand that drops to zero and returns tries again`() {
+        // All projects closed and one reopened: the user has asked again.
+        val fake = FakeSources()
+        val demand = AtomicBoolean(true)
+        val sup = SourceSupervisor(
+            scheduler, hasDemand = demand::get, launch = fake::launch,
+            maxRestarts = 1, restartDelay = { 10L },
+        )
+        sup.demandChanged()
+        waitFor("launch") { fake.launches.get() == 1 }
+        fake.exits[0](0L)
+        waitFor("restart") { fake.launches.get() == 2 }
+        fake.exits[1](0L)
+        Thread.sleep(100)
+        assertEquals("gave up", 2, fake.launches.get())
+        demand.set(false); sup.demandChanged()
+        demand.set(true); sup.demandChanged()
+        waitFor("relaunch after demand came back") { fake.launches.get() == 3 }
+        // ...with a fresh failure budget: one crash is retried.
+        fake.exits[2](0L)
+        waitFor("retried") { fake.launches.get() == 4 }
+        sup.dispose()
+    }
+
+    @Test
+    fun `an idle stop starts the failure count over`() {
+        val fake = FakeSources()
+        val demand = AtomicBoolean(true)
+        val sup = SourceSupervisor(
+            scheduler, hasDemand = demand::get, launch = fake::launch,
+            maxRestarts = 1, idleStopMs = 20, restartDelay = { 10L },
+        )
+        sup.demandChanged()
+        waitFor("launch") { fake.launches.get() == 1 }
+        fake.exits[0](0L) // failure 1 of 1
+        waitFor("restart") { fake.launches.get() == 2 }
+        demand.set(false); sup.demandChanged()
+        waitFor("idle stop") { fake.closes.get() == 1 }
+        demand.set(true); sup.demandChanged()
+        waitFor("relaunch") { fake.launches.get() == 3 }
+        fake.exits[2](0L) // first failure of the new session is retried
+        waitFor("retried") { fake.launches.get() == 4 }
+        sup.dispose()
+    }
+
+    @Test
     fun `restart delay doubles from 5 s and caps at 5 min`() {
         assertEquals(5_000L, SourceSupervisor.restartDelayMs(1))
         assertEquals(10_000L, SourceSupervisor.restartDelayMs(2))

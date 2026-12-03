@@ -16,7 +16,11 @@ import java.util.concurrent.TimeUnit
  *   given up on after [maxRestarts] consecutive failures. A run that lasted
  *   [healthyRunMs] counts as healthy, so the count starts over. (Previously
  *   any single snapshot reset the count, so a collector that printed one
- *   line and died was retried every 5 s forever.)
+ *   line and died was retried every 5 s forever.) When demand drops to zero
+ *   (every project closed) the count and a give-up are forgotten, so
+ *   reopening a project tries again.
+ * - [onStopped] runs whenever no source is running and none is about to be
+ *   restarted: idle stop, dispose, a crash with nobody listening, giving up.
  * - Every start gets a generation number. Exit callbacks and late launches
  *   from an older generation are ignored or closed, so a stop or dispose can
  *   never be followed by a source nobody will close.
@@ -70,8 +74,13 @@ internal class SourceSupervisor(
                 idleFuture?.cancel(false)
                 idleFuture = null
                 if (running == null && !starting && !gaveUp) scheduleStartLocked(0)
-            } else if (idleFuture == null && (running != null || starting)) {
-                idleFuture = scheduler.schedule({ stopAll(dispose = false) }, idleStopMs, TimeUnit.MILLISECONDS)
+            } else {
+                // Nobody is listening: whoever comes next has asked afresh.
+                failures = 0
+                gaveUp = false
+                if (idleFuture == null && (running != null || starting)) {
+                    idleFuture = scheduler.schedule({ stopAll(dispose = false) }, idleStopMs, TimeUnit.MILLISECONDS)
+                }
             }
         }
     }
@@ -116,20 +125,27 @@ internal class SourceSupervisor(
             if (disposed || gen != generation) return
             running = null
             failures = if (livedMs >= healthyRunMs) 1 else failures + 1
+            if (failures <= maxRestarts && hasDemand()) {
+                val delay = restartDelay(failures)
+                log("GPU source exited; retrying in ${delay / 1000}s (attempt $failures)")
+                scheduleStartLocked(delay)
+                return
+            }
             if (failures > maxRestarts) {
                 gaveUp = true
-                starting = false
-                log("GPU source exited $failures times in a row; giving up until the IDE restarts")
-                return
+                log("GPU source exited $failures times in a row; giving up until every project is closed")
             }
-            if (!hasDemand()) {
-                starting = false
-                return
-            }
-            val delay = restartDelay(failures)
-            log("GPU source exited; retrying in ${delay / 1000}s (attempt $failures)")
-            scheduleStartLocked(delay)
+            starting = false
+            // Invalidate this run: a launch that has not returned yet (the
+            // source died inside it) must discard its handle rather than keep
+            // a dead source as the running one, which would block every
+            // later start.
+            generation++
+            idleFuture?.cancel(false)
+            idleFuture = null
         }
+        // Nothing runs and nothing is pending: drop the last reading.
+        onStopped()
     }
 
     private fun stopAll(dispose: Boolean) {
@@ -147,7 +163,9 @@ internal class SourceSupervisor(
             startFuture = null
         }
         h?.let { runCatching { it.close() } }
-        if (h != null || dispose) onStopped()
+        // Also when nothing was running: a crashed run whose restart was still
+        // pending leaves its last reading behind too.
+        onStopped()
     }
 
     /** Stop for good. Blocks until the running source (if any) has been closed. */
