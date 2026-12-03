@@ -20,6 +20,7 @@ import java.awt.Dimension
 import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
+import java.awt.event.HierarchyEvent
 import java.awt.RenderingHints
 import javax.swing.BorderFactory
 import javax.swing.Box
@@ -184,6 +185,10 @@ class GpuDashboardPanel : JPanel(BorderLayout()), Disposable {
     @Volatile
     private var disposed = false
 
+    /** Whether the dashboard is on screen; read by the sampling thread. */
+    @Volatile
+    private var showing = false
+
     /** Newest unpainted snapshot; see the same field in [GpuStatusBarWidget]. */
     private val pending = java.util.concurrent.atomic.AtomicReference<GpuSnapshot?>(null)
 
@@ -200,7 +205,13 @@ class GpuDashboardPanel : JPanel(BorderLayout()), Disposable {
         }
         add(JBScrollPane(column), BorderLayout.CENTER)
 
-        GpuMonitorService.getInstance().addListener(this, wantsProcesses = true) { snap ->
+        // Ask for the per-process table only while the dashboard is on screen.
+        // Hiding a tool window does not dispose its content, so "registered"
+        // would mean "opened once in this project".
+        addHierarchyListener { e ->
+            if (e.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) showing = isShowing
+        }
+        GpuMonitorService.getInstance().addListener(this, wantsProcesses = { showing }) { snap ->
             // One runnable in flight, newest snapshot wins; expired once the
             // panel's Content is disposed, so a closed tool window is not kept
             // reachable by queued lambdas.

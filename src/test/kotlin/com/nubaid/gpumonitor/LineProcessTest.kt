@@ -25,7 +25,7 @@ class LineProcessTest {
         // read, the child blocks on that write and "hello" never arrives.
         val lines = LinkedBlockingQueue<String>()
         val lp = LineProcess(
-            sh("head -c 1048576 /dev/zero | tr '\\000' x >&2; echo hello; sleep 30"),
+            sh("head -c 1048576 /dev/zero | tr '\\000' x >&2; echo hello; exec sleep 30"),
             "test-reader", onLine = { lines.add(it) }, onExit = {},
         )
         try {

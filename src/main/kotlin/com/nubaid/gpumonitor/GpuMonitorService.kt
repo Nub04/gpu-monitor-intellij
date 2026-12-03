@@ -9,12 +9,9 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.util.concurrency.AppExecutorUtil
 import java.io.File
-import java.io.IOException
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 @Service(Service.Level.APP)
@@ -35,21 +32,15 @@ class GpuMonitorService : Disposable {
             ApplicationManager.getApplication().getService(GpuMonitorService::class.java)
     }
 
-    private class Listener(val wantsProcesses: Boolean, val onSnapshot: (GpuSnapshot) -> Unit)
+    private val hub = SnapshotHub()
 
-    private val listeners = CopyOnWriteArrayList<Listener>()
-
-    @Volatile
-    var latest: GpuSnapshot? = null
-        private set
+    val latest: GpuSnapshot? get() = hub.latest
 
     /** The extracted script, written once per session rather than per restart. */
     @Volatile
     private var scriptPath: Path? = null
 
-    /** Set once `nvidia-smi` is known to be absent, so it is not re-spawned every tick. */
-    @Volatile
-    private var nvidiaSmiMissing = false
+    private val nvidiaSmi = NvidiaSmiBackoff()
 
     /**
      * Nothing is started here. Construction happens on whatever thread first
@@ -58,41 +49,34 @@ class GpuMonitorService : Disposable {
      */
     private val supervisor = SourceSupervisor(
         scheduler = AppExecutorUtil.getAppScheduledExecutorService(),
-        hasDemand = { listeners.isNotEmpty() },
+        hasDemand = { hub.hasListeners() },
         launch = { exited -> if (SystemInfo.isWindows) launchWindowsCollector(exited) else launchPoller() },
         // A stopped source must not leave its last reading on display as if current.
-        onStopped = { latest = null },
+        onStopped = { hub.clear() },
         log = { LOG.info(it) },
     )
 
     /**
      * [listener] is called on a background thread and removed when [parent] is
-     * disposed. [wantsProcesses] marks a consumer of the per-process table; on
-     * Linux the extra `nvidia-smi --query-compute-apps` spawn is skipped while
-     * no such consumer exists.
+     * disposed. [wantsProcesses] is asked before every sample whether this
+     * consumer needs the per-process table right now; on Linux the extra
+     * `nvidia-smi --query-compute-apps` spawn is skipped while nobody does.
      */
-    fun addListener(parent: Disposable, wantsProcesses: Boolean = false, listener: (GpuSnapshot) -> Unit) {
-        val l = Listener(wantsProcesses, listener)
-        listeners.add(l)
+    fun addListener(parent: Disposable, wantsProcesses: () -> Boolean = { false }, listener: (GpuSnapshot) -> Unit) {
+        val l = SnapshotHub.Listener(wantsProcesses, listener)
+        hub.add(l)
         val registered = Disposer.tryRegister(parent, Disposable {
-            listeners.remove(l)
+            hub.remove(l)
             supervisor.demandChanged()
         })
         if (!registered) {
             // Parent already disposed: registering would have thrown, and the
             // listener would have been kept (and the source kept running) forever.
-            listeners.remove(l)
+            hub.remove(l)
             return
         }
         supervisor.demandChanged()
-        latest?.let { runCatching { listener(it) } }
-    }
-
-    private fun publish(snap: GpuSnapshot) {
-        latest = snap
-        for (l in listeners) {
-            runCatching { l.onSnapshot(snap) }
-        }
+        hub.latest?.let { runCatching { listener(it) } }
     }
 
     // ---------- Windows: long-running PowerShell collector ----------
@@ -121,6 +105,7 @@ class GpuMonitorService : Disposable {
     }
 
     private fun launchWindowsCollector(exited: (Long) -> Unit): AutoCloseable? {
+        val run = hub.newRun()
         val lp = try {
             LineProcess(
                 listOf(
@@ -136,7 +121,7 @@ class GpuMonitorService : Disposable {
                     "-Processes"
                 ),
                 "GpuMonitor-reader",
-                onLine = { line -> SnapshotParser.parse(line)?.let(::publish) },
+                onLine = { line -> SnapshotParser.parse(line)?.let(run::publish) },
                 onExit = exited,
             )
         } catch (e: Exception) {
@@ -146,87 +131,39 @@ class GpuMonitorService : Disposable {
             LOG.warn("GPU collector failed to start; the widget will show n/a", e)
             return null
         }
-        return AutoCloseable { lp.stop() }
+        return AutoCloseable {
+            run.close()
+            lp.stop()
+        }
     }
 
     private fun launchPoller(): AutoCloseable {
+        val run = hub.newRun()
         val future = AppExecutorUtil.getAppScheduledExecutorService().scheduleWithFixedDelay(
-            { runCatching { publish(pollFallback(listeners.any { it.wantsProcesses })) } },
+            { runCatching { run.publish(pollFallback(hub.wantsProcesses())) } },
             0, INTERVAL_MS, TimeUnit.MILLISECONDS
         )
-        return AutoCloseable { future.cancel(true) }
+        return AutoCloseable {
+            // Closed first: a poll that is still running cannot publish any more.
+            run.close()
+            // Interrupting a poll stuck in nvidia-smi is safe: runCmd reports it
+            // as interrupted, which starts no back-off, and kills the child.
+            future.cancel(true)
+        }
     }
 
     // ---------- Linux / macOS fallbacks ----------
 
-    /**
-     * Run a command with a timeout that actually bites.
-     *
-     * The original did `readText()` first and only then `waitFor(8, SECONDS)`.
-     * `readText()` blocks until the child closes stdout, so by the time the
-     * timeout was evaluated the process had already exited — it offered zero
-     * protection against a hung child, and on the timeout branch it returned
-     * without destroying the process. `nvidia-smi` blocks indefinitely when the
-     * driver is wedged or an Xid/ECC error is pending, and this runs on the
-     * shared application scheduler, so one wedged child permanently consumed a
-     * pool thread and silently killed all further polling.
-     *
-     * stderr is discarded rather than left undrained: nothing read `errorStream`,
-     * so a child that chattered more than the pipe buffer (~4-64 KB) blocked
-     * forever on write.
-     */
-    private class CmdResult(val out: String?, val notFound: Boolean = false)
-
-    private fun runCmd(vararg cmd: String): CmdResult {
-        val p = try {
-            ProcessBuilder(*cmd)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start()
-        } catch (_: IOException) {
-            // The executable is not there (or not runnable): a fact about this
-            // machine, unlike a timeout or a non-zero exit.
-            return CmdResult(null, notFound = true)
-        }
-        return try {
-            // Drain stdout on another thread so waitFor can enforce a real deadline.
-            val reader = AppExecutorUtil.getAppExecutorService().submit<String> {
-                p.inputStream.bufferedReader(StandardCharsets.UTF_8).readText()
-            }
-            if (!p.waitFor(8, TimeUnit.SECONDS)) {
-                LOG.warn("`${cmd.joinToString(" ")}` timed out after 8s; killing it")
-                reader.cancel(true)
-                return CmdResult(null)
-            }
-            val out = runCatching { reader.get(2, TimeUnit.SECONDS) }.getOrNull()
-            CmdResult(if (p.exitValue() == 0) out else null)
-        } catch (_: Exception) {
-            CmdResult(null)
-        } finally {
-            // Covers both the timeout branch and any exception above.
-            if (p.isAlive) runCatching { p.destroyForcibly() }
-        }
+    private fun exec(vararg cmd: String): CmdResult {
+        val r = runCmd(AppExecutorUtil.getAppExecutorService(), 8_000, *cmd)
+        if (r.timedOut) LOG.warn("`${cmd.joinToString(" ")}` timed out after 8s; killed it")
+        return r
     }
 
-    /** When nvidia-smi failed, the earliest time to try it again, and the current back-off. */
-    @Volatile
-    private var nvidiaSmiRetryAt = 0L
-    private var nvidiaSmiBackoffMs = 0L
-
     private fun queryNvidiaSmi(now: Long): String? {
-        if (nvidiaSmiMissing || now < nvidiaSmiRetryAt) return null
-        val r = runCmd("nvidia-smi", "--query-gpu=${NvidiaSmiCsv.GPU_QUERY}", "--format=csv,noheader,nounits")
-        when {
-            // Absent (AMD/Intel-only Linux, every Mac): stop trying for the session.
-            r.notFound -> nvidiaSmiMissing = true
-            // Present but failing (driver not loaded, wedged GPU): back off
-            // 30 s, 1 min, ... 10 min, instead of giving up on the first hiccup
-            // as before, when one 8 s timeout disabled NVIDIA readings until restart.
-            r.out == null -> {
-                nvidiaSmiBackoffMs = (nvidiaSmiBackoffMs * 2).coerceIn(30_000L, 600_000L)
-                nvidiaSmiRetryAt = now + nvidiaSmiBackoffMs
-            }
-            else -> nvidiaSmiBackoffMs = 0L
-        }
+        if (!nvidiaSmi.mayRun(now)) return null
+        val r = exec("nvidia-smi", "--query-gpu=${NvidiaSmiCsv.GPU_QUERY}", "--format=csv,noheader,nounits")
+        nvidiaSmi.record(r, now)
         return r.out
     }
 
@@ -238,7 +175,7 @@ class GpuMonitorService : Disposable {
             adapters += NvidiaSmiCsv.parseGpus(out)
             // A second spawn every 2 s, only worth paying while the dashboard is open.
             if (wantProcesses && adapters.isNotEmpty()) {
-                runCmd("nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits")
+                exec("nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits")
                     .out?.let { processes = NvidiaSmiCsv.parseApps(it) }
             }
         }
@@ -293,7 +230,7 @@ class GpuMonitorService : Disposable {
     }
 
     private fun collectMac(adapters: MutableList<GpuAdapter>) {
-        val out = runCmd("ioreg", "-r", "-d", "1", "-c", "IOAccelerator").out ?: return
+        val out = exec("ioreg", "-r", "-d", "1", "-c", "IOAccelerator").out ?: return
         var i = 0
         for (block in out.split("+-o ").drop(1)) {
             val util = IOREG_UTIL.find(block) ?: IOREG_ACTIVITY.find(block)
@@ -316,6 +253,6 @@ class GpuMonitorService : Disposable {
         // deleteOnExit never fires if the IDE is killed, so clean up eagerly.
         scriptPath?.let { runCatching { Files.deleteIfExists(it) } }
         scriptPath = null
-        listeners.clear()
+        hub.removeAll()
     }
 }
