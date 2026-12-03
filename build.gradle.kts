@@ -43,6 +43,17 @@ intellijPlatform {
 
 kotlin {
     jvmToolchain(21)
+    compilerOptions {
+        // The default ("enable") writes a bridge into every class that
+        // implements a platform interface, one per default method, calling the
+        // interface's own body. Each bridge is a call to the method it forwards
+        // to, so the jar used ToolWindowFactory's deprecated isApplicable and
+        // isDoNotActivateOnStart, the deprecated
+        // StatusBarWidget.getPresentation(PlatformType), and the experimental
+        // getAnchor, getIcon and manage, none of which this plugin needs; the
+        // plugin verifier reports such uses.
+        jvmDefault.set(org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.NO_COMPATIBILITY)
+    }
 }
 
 tasks.test {
