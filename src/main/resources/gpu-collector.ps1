@@ -119,7 +119,12 @@ public static class DxgiEnum {
 }
 '@
 $script:DxgiAddTypeErr = $null
-try { Add-Type -TypeDefinition $DxgiSrc -ErrorAction Stop } catch { $script:DxgiAddTypeErr = $_.Exception.Message }
+# -IgnoreWarnings: Windows PowerShell 5.1 compiles with warnings-as-errors, and
+# csc warns (CS1668) about every directory in the LIB environment variable that
+# does not exist. A Visual Studio install that leaves a stale LIB entry behind
+# therefore broke DXGI enumeration completely, and every adapter fell back to
+# the guessed phys-index mapping below (wrong LUIDs, iGPU stuck at 0%).
+try { Add-Type -TypeDefinition $DxgiSrc -IgnoreWarnings -ErrorAction Stop } catch { $script:DxgiAddTypeErr = $_.Exception.Message }
 
 $DxgiAdapters = @()
 try {
