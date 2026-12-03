@@ -262,6 +262,7 @@ elseif (Test-Path "$env:SystemRoot\System32\nvidia-smi.exe") { $NvExe = "$env:Sy
 
 $script:UseNvml = $false
 try { $script:UseNvml = [NvmlReader]::Start() } catch { $script:UseNvml = $false }
+$script:NvSource = $(if ($script:UseNvml) { 'nvml' } else { 'nvidia-smi' })
 
 function Get-NvidiaRows {
     if ($script:UseNvml) {
@@ -282,6 +283,7 @@ function Get-NvidiaRows {
         } catch {
             # Fall through to nvidia-smi for the rest of this session.
             $script:UseNvml = $false
+            $script:NvSource = 'nvidia-smi'
         }
     }
     if (-not $NvExe) { return @() }
@@ -455,7 +457,7 @@ function Get-Snapshot {
                     $a.fanPct = $match.fanPct
                     if ($null -ne $match.memUsedMB)  { $a.memUsedMB = $match.memUsedMB }
                     if ($null -ne $match.memTotalMB) { $a.memTotalMB = $match.memTotalMB }
-                    $a.source = 'dxgi+nvidia-smi+perf-counters'
+                    $a.source = 'dxgi+' + $script:NvSource + '+perf-counters'
                 }
             }
             $adapters += $a
@@ -497,7 +499,7 @@ function Get-Snapshot {
                 $a.coreClockMHz = $n.coreClockMHz; $a.memClockMHz = $n.memClockMHz; $a.fanPct = $n.fanPct
                 if ($null -ne $n.memUsedMB)  { $a.memUsedMB = $n.memUsedMB }
                 if ($null -ne $n.memTotalMB) { $a.memTotalMB = $n.memTotalMB }
-                $a.source = 'nvidia-smi+perf-counters'
+                $a.source = $script:NvSource + '+perf-counters'
             }
             $adapters += $a
             $i++
