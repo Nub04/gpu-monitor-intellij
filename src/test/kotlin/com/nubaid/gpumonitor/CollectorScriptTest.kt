@@ -36,6 +36,15 @@ class CollectorScriptTest {
     }
 
     @Test
+    fun `an NVML error is thrown so the collector falls back to nvidia-smi`() {
+        // Returning an empty row list left UseNvml on with no NVIDIA figures.
+        // CollectorWindowsTest checks the fallback for real where it can.
+        assertFalse(script.contains("if (GetCount(out n) != 0) return rows;"))
+        assertTrue(script.contains("throw new InvalidOperationException(\"nvmlDeviceGetCount failed"))
+        assertTrue(script.contains("none answers"))
+    }
+
+    @Test
     fun `script is plain ASCII outside comments`() {
         // Windows PowerShell 5.1 reads a BOM-less script as the ANSI code page.
         val bad = script.lines().withIndex().filter { (_, l) ->

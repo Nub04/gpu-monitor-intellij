@@ -168,11 +168,18 @@ public static class NvmlReader {
     // One row per GPU, in nvidia-smi --query-gpu order:
     // name, util, memUtil, memUsedMB, memTotalMB, tempC, powerW, powerLimitW,
     // coreClockMHz, memClockMHz, fanPct. Unsupported fields are null.
+    //
+    // Throws when NVML stops answering (driver update, TDR, GPU lost). The
+    // caller then falls back to nvidia-smi, which recovers by itself on every
+    // call. Returning an empty or all-null result instead made the NVIDIA
+    // readings vanish silently until the collector was restarted.
     public static List<object[]> Sample() {
         var rows = new List<object[]>();
         if (!ready) return rows;
         uint n;
-        if (GetCount(out n) != 0) return rows;
+        int crc = GetCount(out n);
+        if (crc != 0) throw new InvalidOperationException("nvmlDeviceGetCount failed: " + crc);
+        bool anyAnswer = false;
         for (uint i = 0; i < n; i++) {
             IntPtr d;
             if (GetHandle(i, out d) != 0) continue;
@@ -200,12 +207,14 @@ public static class NvmlReader {
             int smrc = GetClock(d, 1, out sm);
             int mcrc = GetClock(d, 2, out mc);
             int frc = GetFan(d, out fan);
+            if (urc == 0 || used != null || trc == 0 || prc == 0 || smrc == 0) anyAnswer = true;
             rows.Add(new object[] {
                 nm, Num(urc, u.Gpu), Num(urc, u.Memory), used, total,
                 Num(trc, t), Num(prc, Math.Round(pw / 1000.0, 2)), Num(plrc, Math.Round(pl / 1000.0, 2)),
                 Num(smrc, sm), Num(mcrc, mc), Num(frc, fan)
             });
         }
+        if (n > 0 && !anyAnswer) throw new InvalidOperationException("NVML lists " + n + " GPU(s) but none answers");
         return rows;
     }
 }
@@ -398,11 +407,16 @@ function Get-Snapshot {
     # of the iGPU); those would sit in the status bar at 0% forever.
     $counterLuids = @{}
     foreach ($k in @($dedByLuid.Keys) + @($shrByLuid.Keys) + @($engByLuid.Keys)) { $counterLuids[$k] = $true }
+    # Only filter when the counters and DXGI agree on at least one LUID. If
+    # none matches (LUID format change, counters re-keyed mid-session), the
+    # filter would drop every adapter and the widget would show nothing.
+    $filterDxgi = $false
+    foreach ($dx in $DxgiAdapters) { if ($counterLuids.ContainsKey($dx.luidKey)) { $filterDxgi = $true; break } }
 
     if ($DxgiAdapters.Count -gt 0) {
         foreach ($dx in $DxgiAdapters) {
             $luid = $dx.luidKey
-            if ($counterLuids.Count -gt 0 -and -not $counterLuids.ContainsKey($luid)) { continue }
+            if ($filterDxgi -and -not $counterLuids.ContainsKey($luid)) { continue }
             $engOut = @{}; $engMax = 0.0
             if ($engByLuid.ContainsKey($luid)) {
                 foreach ($k in @($engByLuid[$luid].Keys)) {
