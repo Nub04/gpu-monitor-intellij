@@ -29,8 +29,9 @@ class SourceSupervisorTest {
         val exits = CopyOnWriteArrayList<(Long) -> Unit>()
 
         fun launch(exited: (Long) -> Unit): AutoCloseable {
-            launches.incrementAndGet()
+            // exits first: tests wait on the launch count and then use exits[n].
             exits.add(exited)
+            launches.incrementAndGet()
             return AutoCloseable { closes.incrementAndGet() }
         }
     }

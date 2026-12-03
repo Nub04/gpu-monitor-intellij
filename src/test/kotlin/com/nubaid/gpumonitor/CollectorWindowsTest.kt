@@ -48,19 +48,24 @@ class CollectorWindowsTest {
         assertTrue("mutation target not found in the script: $from", script.contains(from))
         val dir = File("build/tmp/collector-test").apply { mkdirs() }
         val f = Files.createTempFile(dir.toPath(), "collector-", ".ps1").toFile()
+        val outFile = File(f.path + ".out")
+        var p: Process? = null
         try {
             f.writeText(script.replace(from, to))
-            val p = ProcessBuilder(
+            // Output goes to a file so waitFor's deadline actually applies.
+            p = ProcessBuilder(
                 powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                 "-File", winPath(f), "-Once",
-            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
-            val out = p.inputStream.bufferedReader().readText()
-            if (!p.waitFor(90, TimeUnit.SECONDS)) p.destroyForcibly()
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).redirectOutput(outFile).start()
+            assertTrue("collector did not finish within 90 s", p.waitFor(90, TimeUnit.SECONDS))
+            val out = outFile.readText()
             val snap = out.lines().firstNotNullOfOrNull { SnapshotParser.parse(it) }
             assertNotNull("no snapshot from the collector; output was: $out", snap)
             return snap!!
         } finally {
+            p?.let { if (it.isAlive) it.destroyForcibly() }
             f.delete()
+            outFile.delete()
         }
     }
 
