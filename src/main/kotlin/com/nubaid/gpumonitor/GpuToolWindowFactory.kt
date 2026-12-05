@@ -234,7 +234,9 @@ class GpuDashboardPanel : JPanel(BorderLayout()), Disposable {
     }
 
     private fun render(snap: GpuSnapshot) {
-        noGpuLabel.isVisible = GpuStatusText.noGpuFound(snap)
+        val readError = snap.adapters.isEmpty() && snap.error != null
+        noGpuLabel.text = if (readError) GpuStatusText.READ_ERROR_DETAIL else GpuStatusText.NO_GPU_DETAIL
+        noGpuLabel.isVisible = GpuStatusText.noGpuFound(snap) || readError
         val keys = snap.adapters.map { "${it.id}:${it.name}" }
         if (keys != cards.map { it.adapterKey }) {
             cardsBox.removeAll()

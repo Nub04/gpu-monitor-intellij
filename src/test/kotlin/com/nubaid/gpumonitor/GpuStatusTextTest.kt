@@ -39,6 +39,14 @@ class GpuStatusTextTest {
     }
 
     @Test
+    fun `a collector that could not read the adapters is not reported as no GPU`() {
+        val snap = GpuSnapshot(ts = 1, platform = "windows", error = "could not read adapters")
+        assertFalse(GpuStatusText.noGpuFound(snap))
+        assertEquals("GPU: n/a (could not read adapters)", GpuStatusText.label(snap))
+        assertTrue(GpuStatusText.tooltip(snap).contains("could not read"))
+    }
+
+    @Test
     fun `adapters are labelled iGPU and dGPU with utilisation and temperature`() {
         val snap = GpuSnapshot(
             ts = 1, platform = "windows",

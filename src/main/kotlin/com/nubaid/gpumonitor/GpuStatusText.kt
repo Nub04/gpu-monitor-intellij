@@ -7,6 +7,8 @@ package com.nubaid.gpumonitor
 internal object GpuStatusText {
 
     const val NO_GPU_LABEL = "GPU: none found"
+    const val READ_ERROR_LABEL = "GPU: n/a (could not read adapters)"
+    const val READ_ERROR_DETAIL = "The collector could not read the list of display adapters."
     const val NO_GPU_DETAIL =
         "No GPU found. Software and virtual display adapters (Basic Display, Remote Display, Hyper-V Video) are not listed."
 
@@ -15,7 +17,11 @@ internal object GpuStatusText {
      * the Linux and macOS poller reports an empty list too when nvidia-smi is
      * missing or failed, and [SnapshotHub.NO_READING] means nothing is known.
      */
-    fun noGpuFound(snap: GpuSnapshot): Boolean = snap.platform == "windows" && snap.adapters.isEmpty()
+    fun noGpuFound(snap: GpuSnapshot): Boolean =
+        snap.platform == "windows" && snap.adapters.isEmpty() && snap.error == null
+
+    /** The Windows collector ran but could not read the adapter list. */
+    private fun readError(snap: GpuSnapshot): Boolean = snap.adapters.isEmpty() && snap.error != null
 
     private fun shortLabel(a: GpuAdapter): String = when {
         a.integrated -> "iGPU"
@@ -25,6 +31,7 @@ internal object GpuStatusText {
 
     fun label(snap: GpuSnapshot): String {
         if (noGpuFound(snap)) return NO_GPU_LABEL
+        if (readError(snap)) return READ_ERROR_LABEL
         if (snap.adapters.isEmpty()) return "GPU: n/a"
         return snap.adapters.joinToString(" · ") { a ->
             buildString {
@@ -37,6 +44,7 @@ internal object GpuStatusText {
     fun tooltip(snap: GpuSnapshot): String = buildString {
         append("<html>")
         if (noGpuFound(snap)) append(NO_GPU_DETAIL).append("<br><br>")
+        if (readError(snap)) append(READ_ERROR_DETAIL).append("<br><br>")
         for (a in snap.adapters) {
             // Same sanitizer the tool window applies: Swing renders this string
             // as HTML, and adapter names are external input.
