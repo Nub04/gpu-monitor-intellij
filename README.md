@@ -9,7 +9,7 @@ Covers **integrated GPUs (Intel/AMD) and discrete/external GPUs (NVIDIA/AMD)**.
 
 ## Data sources
 
-- **Windows**: bundled `gpu-collector.ps1` (GPU performance counters — all adapters — merged with NVML for NVIDIA temp/power/clocks/fan; nvidia-smi only if `nvml.dll` cannot be loaded). One long-running `powershell.exe` at below-normal priority.
+- **Windows**: bundled `gpu-collector.ps1` (GPU performance counters — all adapters — merged with NVML for NVIDIA temp/power/clocks/fan; nvidia-smi only if `nvml.dll` cannot be loaded). One long-running `powershell.exe` at below-normal priority. Only real GPUs are listed: software and display-only adapters (Basic Render, Basic Display, Remote Display, Hyper-V Video, USB and other indirect-display adapters) are left out by their kernel adapter type, and a GPU that DXGI reports more than once is listed once. GPU-PV adapters in a VM or Windows Sandbox are kept.
 - **Linux**: nvidia-smi + amdgpu sysfs.
 - **macOS**: ioreg (IOAccelerator).
 
@@ -31,7 +31,7 @@ In IntelliJ: Settings → Build Tools → Gradle → Distribution: **Compatible 
 
 CLI: `./gradlew --no-daemon test buildPlugin`
 
-`CollectorWindowsTest` runs the real collector four times (about 10 s each) when Windows PowerShell is available, on Windows or from WSL; elsewhere it is skipped.
+`CollectorWindowsTest` runs the real collector four times (about 10 s each) and replays the adapter fixtures in `src/test/resources/adapters` through it 13 times (a few seconds each) when Windows PowerShell is available, on Windows or from WSL; elsewhere it is skipped.
 
 Output: `build/distributions/gpu-monitor-<version>.zip`
 

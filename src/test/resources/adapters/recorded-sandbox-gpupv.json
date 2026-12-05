@@ -1,0 +1,286 @@
+{
+ "description": "Recorded in Windows Sandbox on a laptop with an Intel Arc 140T iGPU and an RTX 5060 Laptop GPU. Both reach the guest as GPU-PV render adapters; DXGI also lists a display-only software adapter and the Remote Display Adapter (indirect display) under the iGPU name, and the guest counters only know the Basic Render Driver. The 0.1.3 collector listed four adapters here. PCI instance IDs are replaced by row numbers.",
+ "dxgi": [
+  {
+   "name": "Intel(R) Arc(TM) 140T GPU (16GB)",
+   "vendorId": "0x8086",
+   "deviceId": "0x7D51",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 128,
+   "sharedMB": 18327,
+   "luidKey": "0_2b384",
+   "flags": "0x0"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 5060 Laptop GPU",
+   "vendorId": "0x10DE",
+   "deviceId": "0x2D19",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 7899,
+   "sharedMB": 18327,
+   "luidKey": "0_2f9b1",
+   "flags": "0x0"
+  },
+  {
+   "name": "Intel(R) Arc(TM) 140T GPU (16GB)",
+   "vendorId": "0x8086",
+   "deviceId": "0x7D51",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 128,
+   "sharedMB": 18327,
+   "luidKey": "0_446f",
+   "flags": "0x0"
+  },
+  {
+   "name": "Intel(R) Arc(TM) 140T GPU (16GB)",
+   "vendorId": "0x8086",
+   "deviceId": "0x7D51",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 128,
+   "sharedMB": 18327,
+   "luidKey": "0_5c326",
+   "flags": "0x0"
+  },
+  {
+   "name": "Microsoft Basic Render Driver",
+   "vendorId": "0x1414",
+   "deviceId": "0x008C",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 0,
+   "sharedMB": 511,
+   "luidKey": "0_44a9",
+   "flags": "0x2"
+  }
+ ],
+ "kmt": [
+  {
+   "luidKey": "0_5c326",
+   "type": "0x342",
+   "names": "Display,IndirectDisplay,ACG,SetTimings"
+  },
+  {
+   "luidKey": "0_2f9b1",
+   "type": "0x191",
+   "names": "Render,HybridDiscrete,Paravirtualized,ACG"
+  },
+  {
+   "luidKey": "0_2b384",
+   "type": "0x1a1",
+   "names": "Render,HybridIntegrated,Paravirtualized,ACG"
+  },
+  {
+   "luidKey": "0_44a9",
+   "type": "0x105",
+   "names": "Render,Software,ACG"
+  },
+  {
+   "luidKey": "0_446f",
+   "type": "0x106",
+   "names": "Display,Software,ACG"
+  }
+ ],
+ "wmi": [
+  {
+   "name": "Intel(R) Arc(TM) 140T GPU (16GB)",
+   "pnp": "PCI\\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\\0",
+   "driver": "10.0.26100.1150"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 5060 Laptop GPU",
+   "pnp": "PCI\\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\\1",
+   "driver": "10.0.26100.1150"
+  },
+  {
+   "name": "Microsoft Remote Display Adapter",
+   "pnp": "SWD\\REMOTEDISPLAYENUM\\RDPIDD_INDIRECTDISPLAY&SESSIONID_0001",
+   "driver": "10.0.26100.9818"
+  }
+ ],
+ "samples": [
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_0_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_0_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_10_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_10_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_11_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_11_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_12_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_12_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_13_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_13_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_14_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_14_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_15_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_15_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_16_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_16_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_1_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_1_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_2_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_2_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_3_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_3_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_4_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_4_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_5_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_5_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_6_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_6_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_7_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_7_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_8_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_8_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_9_engtype_3d)\\utilization percentage",
+   "instance": "pid_4780_luid_0x00000000_0x000044a9_phys_0_eng_9_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_0_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_0_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_10_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_10_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_11_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_11_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_12_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_12_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_13_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_13_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_14_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_14_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_15_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_15_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_16_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_16_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_1_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_1_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_2_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_2_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_3_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_3_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_4_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_4_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_5_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_5_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_6_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_6_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_7_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_7_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_8_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_8_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu engine(pid_4_luid_0x00000000_0x000044a9_phys_0_eng_9_engtype_3d)\\utilization percentage",
+   "instance": "pid_4_luid_0x00000000_0x000044a9_phys_0_eng_9_engtype_3d",
+   "value": 0
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x000044a9_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x000044a9_phys_0",
+   "value": 0
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x000044a9_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x000044a9_phys_0",
+   "value": 8192
+  }
+ ]
+}

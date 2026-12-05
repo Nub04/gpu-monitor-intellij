@@ -124,12 +124,63 @@ public static class DxgiEnum {
                         list.Add(new object[] {
                             d.Description, d.VendorId,
                             (long)d.DedicatedVideoMemory, (long)d.SharedSystemMemory,
-                            d.AdapterLuid, d.Flags
+                            d.AdapterLuid, d.Flags,
+                            d.DeviceId, d.SubSysId, d.Revision
                         });
                     }
                 } finally { Marshal.ReleaseComObject(adapter); }
             }
         } finally { Marshal.ReleaseComObject(factory); }
+        return list;
+    }
+}
+
+// What the kernel says each adapter is (D3DKMT_ADAPTERTYPE), keyed by the same
+// LUID DXGI reports. DXGI alone cannot tell a GPU from a display-only adapter:
+// an indirect-display driver (Remote Display, a USB display adapter) or a
+// display-only software adapter is listed under the name and PCI IDs of the
+// GPU that renders for it.
+[StructLayout(LayoutKind.Sequential)] public struct KmtAdapterInfo { public uint hAdapter; public uint LuidLow; public int LuidHigh; public uint NumOfSources; public int PrecisePresentRegions; }
+[StructLayout(LayoutKind.Sequential)] public struct KmtEnumAdapters2 { public uint NumAdapters; public IntPtr pAdapters; }
+[StructLayout(LayoutKind.Sequential)] public struct KmtQueryAdapterInfo { public uint hAdapter; public int Type; public IntPtr pData; public uint DataSize; }
+[StructLayout(LayoutKind.Sequential)] public struct KmtCloseAdapter { public uint hAdapter; }
+
+public static class KmtEnum {
+    [DllImport("gdi32.dll")] static extern int D3DKMTEnumAdapters2(ref KmtEnumAdapters2 e);
+    [DllImport("gdi32.dll")] static extern int D3DKMTQueryAdapterInfo(ref KmtQueryAdapterInfo q);
+    [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref KmtCloseAdapter c);
+    const int KMTQAITYPE_ADAPTERTYPE = 15;
+
+    // One row per adapter: LUID, D3DKMT_ADAPTERTYPE bits, query status (0 = ok).
+    // An empty list means the types are unknown, never "no adapters".
+    public static List<object[]> GetAdapterTypes() {
+        var list = new List<object[]>();
+        var e = new KmtEnumAdapters2();
+        try {
+            if (D3DKMTEnumAdapters2(ref e) != 0 || e.NumAdapters == 0) return list;
+        } catch (Exception) { return list; }
+        int sz = Marshal.SizeOf(typeof(KmtAdapterInfo));
+        e.pAdapters = Marshal.AllocHGlobal(sz * (int)e.NumAdapters);
+        try {
+            // Fails with STATUS_BUFFER_TOO_SMALL if an adapter arrived in between.
+            if (D3DKMTEnumAdapters2(ref e) != 0) return list;
+            for (int i = 0; i < e.NumAdapters; i++) {
+                var ai = (KmtAdapterInfo)Marshal.PtrToStructure(IntPtr.Add(e.pAdapters, i * sz), typeof(KmtAdapterInfo));
+                IntPtr buf = Marshal.AllocHGlobal(4);
+                int st; uint type;
+                try {
+                    Marshal.WriteInt32(buf, 0);
+                    var q = new KmtQueryAdapterInfo { hAdapter = ai.hAdapter, Type = KMTQAITYPE_ADAPTERTYPE, pData = buf, DataSize = 4 };
+                    st = D3DKMTQueryAdapterInfo(ref q);
+                    type = (uint)Marshal.ReadInt32(buf);
+                } finally {
+                    Marshal.FreeHGlobal(buf);
+                    var c = new KmtCloseAdapter { hAdapter = ai.hAdapter };
+                    D3DKMTCloseAdapter(ref c);
+                }
+                list.Add(new object[] { ((long)(uint)ai.LuidHigh << 32) | ai.LuidLow, type, st });
+            }
+        } finally { Marshal.FreeHGlobal(e.pAdapters); }
         return list;
     }
 }
@@ -238,39 +289,124 @@ $script:DxgiAddTypeErr = $null
 # the guessed phys-index mapping below (wrong LUIDs, iGPU stuck at 0%).
 try { Add-Type -TypeDefinition $DxgiSrc -IgnoreWarnings -ErrorAction Stop } catch { $script:DxgiAddTypeErr = $_.Exception.Message }
 
+# ---- Which adapters are GPUs ----
+#
+# DXGI lists more than GPUs. Seen on real machines: the Basic Render Driver;
+# an indirect-display adapter (Remote Display in Windows Sandbox, a USB display
+# adapter on a laptop) and a display-only software adapter, both under the
+# name and PCI IDs of the GPU that renders for them. The kernel's adapter type
+# tells them apart; WMI's present PCI devices catch the same GPU listed twice
+# when it does not answer. Whenever neither source is sure, the row is kept:
+# a stray extra entry is better than a missing GPU.
+$KmtRender = 0x1; $KmtSoftware = 0x4; $KmtIndirectDisplay = 0x40
+
+$KmtTypeByLuid = @{}
+try {
+    foreach ($k in [KmtEnum]::GetAdapterTypes()) {
+        if ([int]$k[2] -ne 0) { continue }   # query failed: type unknown
+        $kl = [long]$k[0]
+        $kk = '{0:x}_{1:x}' -f [uint64](($kl -shr 32) -band 0xFFFFFFFF), [uint64]($kl -band 0xFFFFFFFF)
+        $KmtTypeByLuid[$kk] = [uint32]$k[1]
+    }
+} catch { $script:KmtErr = $_.Exception.Message }
+
+# Display devices that are never a GPU, by PnP device ID: software devices
+# (SWD\, e.g. the Remote Display Adapter), root-enumerated ones (ROOT\, e.g.
+# Basic Display), Hyper-V synthetic video (VMBUS\) and USB display adapters
+# (USB\); and the Microsoft fallback drivers by name. GPU-PV adapters in a VM or
+# Windows Sandbox are PCI\VEN_1414&DEV_008E with a Microsoft driver, yet they
+# are the host's real GPUs, so neither that vendor ID nor the driver provider
+# marks an adapter as virtual.
+function Test-VirtualController($c) {
+    if ([string]$c.PNPDeviceID -match '^(SWD|ROOT|VMBUS|USB)\\') { return $true }
+    if ([string]$c.Name -match '^Microsoft (Basic Display|Basic Render|Remote Display|Hyper-V Video)') { return $true }
+    return $false
+}
+
+$VideoControllers = @(Get-CimInstance Win32_VideoController)
+
+# How many present devices WMI knows per PCI vendor/device/subsystem and per
+# name. DXGI may list one GPU under several LUIDs; it is never listed more
+# often than WMI has devices for it.
+$WmiCountByPci = @{}; $WmiCountByName = @{}
+foreach ($c in $VideoControllers) {
+    if (Test-VirtualController $c) { continue }
+    if ([string]$c.PNPDeviceID -match '^PCI\\VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})&SUBSYS_([0-9A-F]{8})') {
+        $pk = ('{0}_{1}_{2}' -f $Matches[1], $Matches[2], $Matches[3]).ToUpper()
+        $WmiCountByPci[$pk] = [int]$WmiCountByPci[$pk] + 1
+    }
+    $nk = ([string]$c.Name).Trim().ToLower()
+    if ($nk) { $WmiCountByName[$nk] = [int]$WmiCountByName[$nk] + 1 }
+}
+
 $DxgiAdapters = @()
+$DxgiRowCount = 0
+$seenLuid = @{}; $keptByPci = @{}
 try {
     foreach ($row in [DxgiEnum]::GetAdapters()) {
+        $DxgiRowCount++
         $flags = [uint32]$row[5]
         if ($flags -band 2) { continue } # DXGI_ADAPTER_FLAG_SOFTWARE
         $luid = [long]$row[4]
         $high = [uint64](($luid -shr 32) -band 0xFFFFFFFF)
         $low  = [uint64]($luid -band 0xFFFFFFFF)
         $vid  = [uint32]$row[1]
+        $did  = [uint32]$row[6]
+        $sub  = [uint32]$row[7]
+        # Microsoft Basic Render Driver, also when a display-only adapter is
+        # listed under its name without the software flag.
+        if ($vid -eq 0x1414 -and $did -eq 0x8C) { continue }
+        $luidKey = ('{0:x}_{1:x}' -f $high, $low)
+        # The same adapter twice (one LUID, whatever the spelling).
+        if ($seenLuid.ContainsKey($luidKey)) { continue }
+        $type = $KmtTypeByLuid[$luidKey]
+        if ($null -ne $type) {
+            if ($type -band $KmtSoftware) { continue }
+            if ($type -band $KmtIndirectDisplay) { continue }
+            if (-not ($type -band $KmtRender)) { continue }   # display-only
+        }
+        $name = [string]$row[0]
+        $pciKey = '{0:X4}_{1:X4}_{2:X8}' -f $vid, $did, $sub
+        $allowed = 0
+        if ($WmiCountByPci.ContainsKey($pciKey)) { $allowed = $WmiCountByPci[$pciKey] }
+        elseif ($WmiCountByName.ContainsKey($name.Trim().ToLower())) { $allowed = $WmiCountByName[$name.Trim().ToLower()] }
+        if ($allowed -gt 0 -and [int]$keptByPci[$pciKey] -ge $allowed) { continue }
+        $keptByPci[$pciKey] = [int]$keptByPci[$pciKey] + 1
+        $seenLuid[$luidKey] = $true
         $vendor = 'other'
         if ($vid -eq 0x10DE) { $vendor = 'nvidia' }
         elseif ($vid -eq 0x8086) { $vendor = 'intel' }
         elseif ($vid -eq 0x1002) { $vendor = 'amd' }
         $DxgiAdapters += [pscustomobject]@{
-            name    = [string]$row[0]
+            name    = $name
             vendor  = $vendor
             vramMB  = [math]::Round([long]$row[2] / 1MB, 0)
-            luidKey = ('{0:x}_{1:x}' -f $high, $low)
+            luidKey = $luidKey
         }
     }
 } catch { $script:DxgiEnumErr = $_.Exception.Message }
 
 # Driver versions by adapter name (best effort)
 $DriverByName = @{}
-foreach ($c in @(Get-CimInstance Win32_VideoController)) {
+foreach ($c in $VideoControllers) {
     if ($c.Name -and -not $DriverByName.ContainsKey($c.Name)) { $DriverByName[$c.Name] = [string]$c.DriverVersion }
 }
 
-# Fallback inventory if DXGI failed
+# Fallback inventory, only when DXGI itself gave nothing. When DXGI did list
+# adapters and every one was dropped above, there is no GPU, and WMI must not
+# bring the dropped ones back.
 $Controllers = @()
-if ($DxgiAdapters.Count -eq 0) {
-    $Controllers = @(Get-CimInstance Win32_VideoController |
-        Where-Object { $_.Name -and $_.Name -notmatch 'Microsoft Basic|Remote Display|Virtual Desktop' })
+if ($DxgiRowCount -eq 0) {
+    $seenPnp = @{}
+    foreach ($c in $VideoControllers) {
+        if (-not $c.Name -or (Test-VirtualController $c)) { continue }
+        $pnp = [string]$c.PNPDeviceID
+        if ($pnp) {
+            if ($seenPnp.ContainsKey($pnp)) { continue }
+            $seenPnp[$pnp] = $true
+        }
+        $Controllers += $c
+    }
 }
 
 # nvidia-smi location
@@ -574,6 +710,9 @@ if ($DebugDump) {
     foreach ($dx in $DxgiAdapters) {
         Write-Output ("name={0} | vendor={1} | vramMB={2} | luidKey={3}" -f $dx.name, $dx.vendor, $dx.vramMB, $dx.luidKey)
     }
+    if ($script:KmtErr) { Write-Output ("KMT ERROR: " + $script:KmtErr) }
+    Write-Output ('--- DXGI rows: ' + $DxgiRowCount + '; D3DKMT adapter types ---')
+    foreach ($k in @($KmtTypeByLuid.Keys)) { Write-Output ("luidKey={0} | type=0x{1:x}" -f $k, $KmtTypeByLuid[$k]) }
     Write-Output ('--- NVIDIA (' + $(if ($script:UseNvml) { 'NVML' } else { 'nvidia-smi' }) + ') ---')
     foreach ($n in @(Get-NvidiaRows)) { Write-Output ($n | ConvertTo-Json -Compress) }
     Write-Output '--- Counter LUIDs (one sample) ---'
