@@ -58,8 +58,8 @@ class GpuStatusBarWidget(private val project: Project) : CustomStatusBarWidget {
                 ApplicationManager.getApplication().invokeLater(
                     {
                         val latest = pending.getAndSet(null) ?: return@invokeLater
-                        label.text = format(latest)
-                        label.toolTipText = tooltip(latest)
+                        label.text = GpuStatusText.label(latest)
+                        label.toolTipText = GpuStatusText.tooltip(latest)
                     },
                     ModalityState.any()
                 ) { disposed }
@@ -72,43 +72,5 @@ class GpuStatusBarWidget(private val project: Project) : CustomStatusBarWidget {
     override fun dispose() {
         disposed = true
         pending.set(null)
-    }
-
-    private fun shortLabel(a: GpuAdapter): String = when {
-        a.integrated -> "iGPU"
-        a.vendor == "nvidia" || a.vendor == "amd" -> "dGPU"
-        else -> "GPU"
-    }
-
-    private fun format(snap: GpuSnapshot): String {
-        if (snap.adapters.isEmpty()) return "GPU: n/a"
-        return snap.adapters.joinToString(" · ") { a ->
-            buildString {
-                append(shortLabel(a)).append(' ').append(a.util.toInt()).append('%')
-                a.tempC?.let { append(' ').append(it.toInt()).append('°') }
-            }
-        }
-    }
-
-    private fun tooltip(snap: GpuSnapshot): String = buildString {
-        append("<html>")
-        for (a in snap.adapters) {
-            // Same sanitizer the tool window applies: Swing renders this string
-            // as HTML, and adapter names are external input.
-            append("<b>").append(safeText(a.name)).append("</b> (")
-                .append(if (a.integrated) "integrated" else "discrete").append(")<br>")
-            append("Utilization: ").append(a.util).append("%<br>")
-            a.memUsedMB?.let {
-                append("VRAM: ").append(it.toInt()).append(" MB")
-                a.memTotalMB?.let { t -> append(" / ").append(t.toInt()).append(" MB") }
-                append("<br>")
-            }
-            a.tempC?.let { append("Temp: ").append(it.toInt()).append("°C<br>") }
-            a.powerW?.let { append("Power: ").append(it.toInt()).append(" W<br>") }
-            a.coreClockMHz?.let { append("Core: ").append(it.toInt()).append(" MHz<br>") }
-            a.memClockMHz?.let { append("Mem: ").append(it.toInt()).append(" MHz<br>") }
-            append("<br>")
-        }
-        append("Click to open dashboard</html>")
     }
 }

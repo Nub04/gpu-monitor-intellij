@@ -178,6 +178,12 @@ class GpuDashboardPanel : JPanel(BorderLayout()), Disposable {
         border = JBUI.Borders.empty(8)
     }
     private val cards = mutableListOf<GpuCard>()
+
+    /** Shown instead of an empty card list when the source found no GPU. */
+    private val noGpuLabel = JBLabel(GpuStatusText.NO_GPU_DETAIL).apply {
+        border = JBUI.Borders.empty(8)
+        isVisible = false
+    }
     private val procModel = object : DefaultTableModel(arrayOf("PID", "Name", "GPU %", "VRAM (MB)"), 0) {
         override fun isCellEditable(row: Int, column: Int) = false
     }
@@ -200,7 +206,10 @@ class GpuDashboardPanel : JPanel(BorderLayout()), Disposable {
             add(JBScrollPane(table).apply { preferredSize = Dimension(400, JBUI.scale(140)) }, BorderLayout.CENTER)
         }
         val column = JPanel(BorderLayout()).apply {
-            add(cardsBox, BorderLayout.NORTH)
+            add(JPanel(BorderLayout()).apply {
+                add(noGpuLabel, BorderLayout.NORTH)
+                add(cardsBox, BorderLayout.CENTER)
+            }, BorderLayout.NORTH)
             add(procPanel, BorderLayout.CENTER)
         }
         add(JBScrollPane(column), BorderLayout.CENTER)
@@ -225,6 +234,7 @@ class GpuDashboardPanel : JPanel(BorderLayout()), Disposable {
     }
 
     private fun render(snap: GpuSnapshot) {
+        noGpuLabel.isVisible = GpuStatusText.noGpuFound(snap)
         val keys = snap.adapters.map { "${it.id}:${it.name}" }
         if (keys != cards.map { it.adapterKey }) {
             cardsBox.removeAll()

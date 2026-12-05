@@ -9,7 +9,7 @@ Covers **integrated GPUs (Intel/AMD) and discrete/external GPUs (NVIDIA/AMD)**.
 
 ## Data sources
 
-- **Windows**: bundled `gpu-collector.ps1` (GPU performance counters — all adapters — merged with NVML for NVIDIA temp/power/clocks/fan; nvidia-smi only if `nvml.dll` cannot be loaded). One long-running `powershell.exe` at below-normal priority. Only real GPUs are listed: software and display-only adapters (Basic Render, Basic Display, Remote Display, Hyper-V Video, USB and other indirect-display adapters) are left out by their kernel adapter type, and a GPU that DXGI reports more than once is listed once. GPU-PV adapters in a VM or Windows Sandbox are kept.
+- **Windows**: bundled `gpu-collector.ps1` (GPU performance counters — all adapters — merged with NVML for NVIDIA temp/power/clocks/fan; nvidia-smi only if `nvml.dll` cannot be loaded). One long-running `powershell.exe` at below-normal priority. Only real GPUs are listed: software and display-only adapters (Basic Render, Basic Display, Remote Display, Hyper-V Video, USB and other indirect-display adapters) are left out by their kernel adapter type, and a GPU that DXGI reports more than once is listed once. GPU-PV adapters in a VM or Windows Sandbox are kept. When no GPU is left, the widget says `GPU: none found`.
 - **Linux**: nvidia-smi + amdgpu sysfs.
 - **macOS**: ioreg (IOAccelerator).
 
