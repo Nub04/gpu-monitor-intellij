@@ -20,6 +20,13 @@ class GpuMonitorService : Disposable {
     companion object {
         const val INTERVAL_MS = 2000L
 
+        /**
+         * A collector that has printed nothing by then is ended and restarted
+         * with back-off. Its first sample opens the counter query, measured at
+         * about 14 s on a busy machine, so this leaves room for a slow start.
+         */
+        const val FIRST_LINE_TIMEOUT_MS = 60_000L
+
         private val LOG = logger<GpuMonitorService>()
 
         private val CARD_DIR = Regex("card\\d+")
@@ -123,6 +130,7 @@ class GpuMonitorService : Disposable {
                 "GpuMonitor-reader",
                 onLine = { line -> SnapshotParser.parse(line)?.let(run::publish) },
                 onExit = exited,
+                firstLineTimeoutMs = FIRST_LINE_TIMEOUT_MS,
             )
         } catch (e: Exception) {
             // powershell.exe missing, resource absent from the jar, temp dir not

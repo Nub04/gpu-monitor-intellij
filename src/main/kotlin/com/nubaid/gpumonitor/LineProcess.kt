@@ -21,6 +21,13 @@ internal class LineProcess(
     threadName: String,
     private val onLine: (String) -> Unit,
     private val onExit: (livedMs: Long) -> Unit,
+    /**
+     * End the child if it has printed no line by then (0: never). A child
+     * stuck before its first line (a driver call that never returns) is
+     * alive, so nothing else would notice; ended, it is reported through
+     * [onExit] like any other crash and restarted with back-off.
+     */
+    firstLineTimeoutMs: Long = 0,
 ) {
     private val startedAt = System.nanoTime()
 
@@ -31,16 +38,28 @@ internal class LineProcess(
         .redirectError(ProcessBuilder.Redirect.DISCARD)
         .start()
 
+    @Volatile
+    private var sawLine = false
+
     init {
         val t = Thread({ pump() }, threadName)
         t.isDaemon = true
         t.start()
+        if (firstLineTimeoutMs > 0) {
+            val w = Thread({
+                runCatching { Thread.sleep(firstLineTimeoutMs) }
+                if (!sawLine && !stopped) terminate(2000)
+            }, "$threadName-watchdog")
+            w.isDaemon = true
+            w.start()
+        }
     }
 
     private fun pump() {
         runCatching {
             process.inputStream.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
                 for (line in lines) {
+                    sawLine = true
                     if (stopped) break
                     runCatching { onLine(line) }
                 }

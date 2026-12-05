@@ -36,6 +36,36 @@ class LineProcessTest {
     }
 
     @Test(timeout = 20_000)
+    fun `a child that prints nothing before the first-line deadline is ended and reported`() {
+        // A collector stuck before its first snapshot (a hung driver query)
+        // used to sit there forever, alive, with the widget on "n/a".
+        val exited = LinkedBlockingQueue<Long>()
+        val lp = LineProcess(
+            sh("exec sleep 60"), "test-reader", onLine = {}, onExit = { exited.add(it) },
+            firstLineTimeoutMs = 500,
+        )
+        assertTrue("onExit not called", exited.poll(10, TimeUnit.SECONDS) != null)
+        assertFalse("child still alive", lp.process.isAlive)
+    }
+
+    @Test(timeout = 20_000)
+    fun `a child that printed its first line is left alone after the deadline`() {
+        val exited = LinkedBlockingQueue<Long>()
+        val lines = LinkedBlockingQueue<String>()
+        val lp = LineProcess(
+            sh("echo up; exec sleep 60"), "test-reader", onLine = { lines.add(it) }, onExit = { exited.add(it) },
+            firstLineTimeoutMs = 500,
+        )
+        try {
+            assertEquals("up", lines.poll(10, TimeUnit.SECONDS))
+            assertEquals(null, exited.poll(1500, TimeUnit.MILLISECONDS))
+            assertTrue(lp.process.isAlive)
+        } finally {
+            lp.stop()
+        }
+    }
+
+    @Test(timeout = 20_000)
     fun `exit of the child is reported with its lifetime`() {
         val exited = LinkedBlockingQueue<Long>()
         val lines = LinkedBlockingQueue<String>()

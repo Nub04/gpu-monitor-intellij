@@ -15,7 +15,7 @@ Covers **integrated GPUs (Intel/AMD) and discrete/external GPUs (NVIDIA/AMD)**.
 
 Sampling runs only while a status-bar widget or dashboard exists (an open project), and stops a minute after the last project closes. On Linux the per-process table costs a second `nvidia-smi` call per sample; it is made only while the dashboard is on screen.
 
-If the collector keeps crashing (9 runs in a row that each lasted under 5 minutes), the plugin stops restarting it until every project has been closed and one is opened again. On Windows, NVIDIA figures come from NVML; if NVML stops answering mid-session (driver update, GPU reset), the collector switches to `nvidia-smi` for the rest of its run.
+A collector that has printed nothing 60 s after starting is ended and counts as a crash. If the collector keeps crashing (9 runs in a row that each lasted under 5 minutes), the plugin stops restarting it until every project has been closed and one is opened again. On Windows, NVIDIA figures come from NVML; if NVML stops answering mid-session (driver update, GPU reset), the collector switches to `nvidia-smi` for the rest of its run.
 
 Memory: the collector's working set settles at about 50 MB (it trims itself once after the first sample). NVML adds about 21 MB of private (committed) memory compared with spawning `nvidia-smi` every sample, in exchange for about 2 points of one core and 30 fewer process launches a minute.
 
