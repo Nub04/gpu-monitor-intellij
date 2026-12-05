@@ -438,13 +438,13 @@ try {
 
 # The adapters to show for one sample, in DXGI order.
 #
-# Rows the kernel calls Render are always shown. Among the other rows that
-# share PCI vendor/device/subsystem, at most as many as WMI has devices for
-# (less those already shown) are kept, and an integrated GPU, which a machine
-# never has twice, once; rows whose LUID the counters know come first, since
-# a display-only copy has no engines and no memory of its own. With no cap
-# every row is kept. Last, rows of unknown type that the counters do not know
-# are dropped when the counters know any adapter, as before.
+# Rows the kernel calls Render are always shown, and so are rows of unknown
+# type whose LUID the counters know: a display-only copy has no engines and no
+# memory of its own. The remaining rows that share PCI vendor/device/subsystem
+# fill what is left of WMI's device count for them, or, with no count, are all
+# kept, except that identical integrated rows (a machine never has the same
+# iGPU twice) are shown once. Last, rows of unknown type that the counters do
+# not know are dropped when the counters know any adapter, as before.
 function Select-DxgiAdapters($counterLuids) {
     $keep = @{}
     $groups = [ordered]@{}
@@ -453,19 +453,17 @@ function Select-DxgiAdapters($counterLuids) {
         $groups[$dx.pciKey].Add($dx)
     }
     foreach ($g in $groups.Values) {
-        $known = @($g | Where-Object { $_.render })
-        $unknown = @($g | Where-Object { -not $_.render })
-        foreach ($dx in $known) { $keep[$dx.luidKey] = $true }
-        if ($unknown.Count -eq 0) { continue }
+        $sure = @($g | Where-Object { $_.render -or $counterLuids.ContainsKey($_.luidKey) })
+        $rest = @($g | Where-Object { -not ($_.render -or $counterLuids.ContainsKey($_.luidKey)) })
+        foreach ($dx in $sure) { $keep[$dx.luidKey] = $true }
+        if ($rest.Count -eq 0) { continue }
         $cap = 0
         foreach ($dx in $g) { if ($dx.wmiCap -gt $cap) { $cap = $dx.wmiCap } }
-        $room = $unknown.Count
-        if ($cap -gt 0) { $room = $cap - $known.Count }
-        elseif ($g.Count -gt 1 -and @($g | Where-Object { $_.vramMB -gt 512 }).Count -eq 0) { $room = 1 - $known.Count }
+        $room = $rest.Count
+        if ($cap -gt 0) { $room = $cap - $sure.Count }
+        elseif ($g.Count -gt 1 -and @($g | Where-Object { $_.vramMB -gt 512 }).Count -eq 0) { $room = 1 - $sure.Count }
         if ($room -le 0) { continue }
-        $ordered = @($unknown | Where-Object { $counterLuids.ContainsKey($_.luidKey) }) +
-                   @($unknown | Where-Object { -not $counterLuids.ContainsKey($_.luidKey) })
-        foreach ($dx in @($ordered | Select-Object -First $room)) { $keep[$dx.luidKey] = $true }
+        foreach ($dx in @($rest | Select-Object -First $room)) { $keep[$dx.luidKey] = $true }
     }
     # Only filter when the counters and DXGI agree on at least one LUID. If
     # none matches (LUID format change, counters re-keyed mid-session), the

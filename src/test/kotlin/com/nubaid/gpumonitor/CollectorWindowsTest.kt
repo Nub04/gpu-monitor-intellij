@@ -292,6 +292,32 @@ class CollectorWindowsTest {
     }
 
     @Test(timeout = 120_000)
+    fun `two GPUs the counters know are both listed when WMI lists one and D3DKMT is missing`() {
+        val s = replay("synthetic-two-identical-gpus-wmi-lists-one.json", noKmt = true)
+        assertEquals(listOf("0_d01c", "0_d4e8"), s.adapters.map { it.luid })
+    }
+
+    @Test(timeout = 120_000)
+    fun `two GPUs the counters know are both listed when WMI lists one and D3DKMT fails`() {
+        val s = replay("derived-two-identical-gpus-wmi-lists-one-kmt-failed.json")
+        assertEquals(listOf("0_d01c", "0_d4e8"), s.adapters.map { it.luid })
+    }
+
+    @Test(timeout = 120_000)
+    fun `a GPU whose D3DKMT query failed is listed next to its Render twin`() {
+        val s = replay("derived-two-identical-gpus-wmi-lists-one-second-failed.json")
+        assertEquals(listOf("0_d01c", "0_d4e8"), s.adapters.map { it.luid })
+    }
+
+    @Test(timeout = 120_000)
+    fun `two GPU-PV twins with a copy first, failed D3DKMT and no counters are listed twice`() {
+        // Nothing tells the copy from the real cards here, so only the count
+        // is pinned; which two LUIDs are shown is not.
+        val s = replay("derived-vm-gpupv-twins-copy-first-no-counters.json")
+        assertEquals(listOf("NVIDIA GeForce RTX 3090", "NVIDIA GeForce RTX 3090"), s.adapters.map { it.name })
+    }
+
+    @Test(timeout = 120_000)
     fun `a D3DKMT type of 0x0 for every adapter hides no GPU`() {
         val s = replay("derived-laptop-amd-nvidia-kmt-zero.json")
         assertEquals(

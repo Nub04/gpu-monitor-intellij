@@ -31,7 +31,7 @@ In IntelliJ: Settings → Build Tools → Gradle → Distribution: **Compatible 
 
 CLI: `./gradlew --no-daemon test buildPlugin`
 
-`CollectorWindowsTest` runs the real collector four times (about 10 s each) and replays the adapter fixtures in `src/test/resources/adapters` through it 27 times (a few seconds each) when Windows PowerShell is available, on Windows or from WSL; elsewhere it is skipped.
+`CollectorWindowsTest` runs the real collector four times (about 10 s each) and replays the adapter fixtures in `src/test/resources/adapters` through it 31 times (a few seconds each) when Windows PowerShell is available, on Windows or from WSL; elsewhere it is skipped.
 
 Output: `build/distributions/gpu-monitor-<version>.zip`
 
