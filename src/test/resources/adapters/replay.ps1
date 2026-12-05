@@ -25,12 +25,15 @@ function Get-FxDxgi {
 }
 
 # Same row shape as [KmtEnum]::GetAdapterTypes(). A fixture with "kmt": null
-# stands for a machine where the D3DKMT calls failed.
+# stands for a machine where the D3DKMT calls failed outright; a row with a
+# "status" for one where the per-adapter query failed.
 function Get-FxKmt {
     $rows = New-Object System.Collections.Generic.List[object]
     if ($script:FxNoKmt -or $null -eq $script:Fx.kmt) { return ,$rows }
     foreach ($k in @($script:Fx.kmt)) {
-        $rows.Add([object[]]@((ConvertFrom-FxLuid $k.luidKey), [uint32]$k.type, 0))
+        $st = 0
+        if ($null -ne $k.status) { $st = [int]$k.status }
+        $rows.Add([object[]]@((ConvertFrom-FxLuid $k.luidKey), [Convert]::ToUInt32([string]$k.type, 16), $st))
     }
     return ,$rows
 }

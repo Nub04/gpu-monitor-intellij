@@ -86,11 +86,14 @@ class CollectorWindowsTest {
         noDxgi: Boolean = false,
         noKmt: Boolean = false,
         noWmi: Boolean = false,
+        /** Leave the real D3DKMT query in place (for [extra] mutations of it). */
+        liveKmt: Boolean = false,
+        extra: List<Pair<String, String>> = emptyList(),
     ): GpuSnapshot {
         assumeTrue("Windows PowerShell not available", powershell != null)
-        val seams = listOf(
+        val seams = listOfNotNull(
             "[DxgiEnum]::GetAdapters()" to "(Get-FxDxgi)",
-            "[KmtEnum]::GetAdapterTypes()" to "(Get-FxKmt)",
+            if (liveKmt) null else "[KmtEnum]::GetAdapterTypes(\$KmtTimeoutMs)" to "(Get-FxKmt)",
             "Get-CimInstance Win32_VideoController" to "Get-FxWmi",
             "\$c = Get-Counter -Counter \$paths -ErrorAction SilentlyContinue" to "\$c = Get-FxCounter",
         )
@@ -107,7 +110,7 @@ class CollectorWindowsTest {
                 "\$script:FxNoDxgi = \$$noDxgi; \$script:FxNoKmt = \$$noKmt; \$script:FxNoWmi = \$$noWmi\n" +
                 resource("/adapters/replay.ps1").toString(Charsets.UTF_8)
             val anchor = "\$ErrorActionPreference = 'SilentlyContinue'"
-            return runMutated(listOf(anchor to "$anchor\n$prelude") + seams)
+            return runMutated(listOf(anchor to "$anchor\n$prelude") + seams + extra)
         } finally {
             fx.delete()
         }
@@ -127,6 +130,7 @@ class CollectorWindowsTest {
         // Basic Render Driver, so the counter filter switched itself off.
         val s = replay("recorded-sandbox-gpupv.json")
         assertEquals(listOf(arc, rtx), s.adapters.map { it.name })
+        assertEquals(listOf("0_2b384", "0_2f9b1"), s.adapters.map { it.luid })
         assertEquals(listOf(true, false), s.adapters.map { it.integrated })
     }
 
@@ -156,6 +160,7 @@ class CollectorWindowsTest {
     fun `the laptop host without D3DKMT adapter types still lists two`() {
         val s = replay("recorded-host-laptop.json", noKmt = true)
         assertEquals(listOf(arc, rtx), s.adapters.map { it.name })
+        assertEquals(listOf("0_111de", "0_116ab"), s.adapters.map { it.luid })
     }
 
     @Test(timeout = 120_000)
@@ -214,6 +219,121 @@ class CollectorWindowsTest {
     fun `two identical GPUs are both listed when neither D3DKMT nor WMI answers`() {
         val s = replay("synthetic-two-identical-gpus.json", noKmt = true, noWmi = true)
         assertEquals(listOf("NVIDIA GeForce RTX 3090", "NVIDIA GeForce RTX 3090"), s.adapters.map { it.name })
+    }
+
+    // ---- D3DKMT adapter types missing, failed, garbage or slow ----
+
+    private val hostLuids = listOf("0_111de", "0_116ab")
+
+    @Test(timeout = 120_000)
+    fun `Windows Sandbox with neither D3DKMT nor WMI still lists two`() {
+        // Nothing tells the three iGPU rows apart; an integrated GPU is never
+        // fitted twice, so identical integrated rows collapse to one.
+        val s = replay("recorded-sandbox-gpupv.json", noKmt = true, noWmi = true)
+        assertEquals(listOf(arc, rtx), s.adapters.map { it.name })
+        assertEquals(listOf("0_2b384", "0_2f9b1"), s.adapters.map { it.luid })
+    }
+
+    @Test(timeout = 120_000)
+    fun `the laptop host with neither D3DKMT nor WMI still lists two`() {
+        val s = replay("recorded-host-laptop.json", noKmt = true, noWmi = true)
+        assertEquals(listOf(arc, rtx), s.adapters.map { it.name })
+        assertEquals(hostLuids, s.adapters.map { it.luid })
+    }
+
+    @Test(timeout = 120_000)
+    fun `the host with the USB display copy listed first keeps the real iGPU`() {
+        val s = replay("derived-host-copy-first.json")
+        assertEquals(listOf(arc, rtx), s.adapters.map { it.name })
+        assertEquals(hostLuids, s.adapters.map { it.luid })
+    }
+
+    @Test(timeout = 120_000)
+    fun `the host with the copy first and no D3DKMT keeps the real iGPU`() {
+        // 0.1.4 before this fix listed the RTX alone: the per-name cap let the
+        // copy through first, then the counter filter dropped the copy.
+        val s = replay("derived-host-copy-first.json", noKmt = true)
+        assertEquals(listOf(arc, rtx), s.adapters.map { it.name })
+        assertEquals(hostLuids, s.adapters.map { it.luid })
+    }
+
+    @Test(timeout = 120_000)
+    fun `the host with the copy first and every D3DKMT query failing keeps the real iGPU`() {
+        val s = replay("derived-host-copy-first-kmt-failed.json")
+        assertEquals(listOf(arc, rtx), s.adapters.map { it.name })
+        assertEquals(hostLuids, s.adapters.map { it.luid })
+    }
+
+    @Test(timeout = 120_000)
+    fun `Windows Sandbox with the Remote Display copy first binds the iGPU to its render LUID`() {
+        val s = replay("derived-sandbox-copy-first.json")
+        assertEquals(listOf(arc, rtx), s.adapters.map { it.name })
+        assertEquals(listOf("0_2b384", "0_2f9b1"), s.adapters.map { it.luid })
+    }
+
+    @Test(timeout = 120_000)
+    fun `Windows Sandbox with the copy first and no D3DKMT still lists two`() {
+        // No source tells the copies from the iGPU here (the guest counters
+        // know none of them), so which LUID the Arc gets is not asserted.
+        val s = replay("derived-sandbox-copy-first.json", noKmt = true)
+        assertEquals(listOf(arc, rtx), s.adapters.map { it.name })
+    }
+
+    @Test(timeout = 120_000)
+    fun `two GPU-PV twins with a copy first and failed D3DKMT keep both real LUIDs`() {
+        val s = replay("synthetic-vm-gpupv-twins-copy-first.json")
+        assertEquals(listOf("0_901", "0_902"), s.adapters.map { it.luid })
+    }
+
+    @Test(timeout = 120_000)
+    fun `two Render GPUs are both listed when WMI lists only one`() {
+        val s = replay("synthetic-two-identical-gpus-wmi-lists-one.json")
+        assertEquals(listOf("0_d01c", "0_d4e8"), s.adapters.map { it.luid })
+    }
+
+    @Test(timeout = 120_000)
+    fun `a D3DKMT type of 0x0 for every adapter hides no GPU`() {
+        val s = replay("derived-laptop-amd-nvidia-kmt-zero.json")
+        assertEquals(
+            listOf("AMD Radeon(TM) 780M Graphics", "NVIDIA GeForce RTX 4060 Laptop GPU"),
+            s.adapters.map { it.name },
+        )
+    }
+
+    @Test(timeout = 120_000)
+    fun `a D3DKMT type of 0xFFFFFFFF for every adapter hides no GPU`() {
+        val s = replay("derived-laptop-amd-nvidia-kmt-all-ones.json")
+        assertEquals(
+            listOf("AMD Radeon(TM) 780M Graphics", "NVIDIA GeForce RTX 4060 Laptop GPU"),
+            s.adapters.map { it.name },
+        )
+    }
+
+    @Test(timeout = 120_000)
+    fun `a single NVIDIA GPU with D3DKMT type 0x0 is listed`() {
+        val s = replay("derived-desktop-single-nvidia-kmt-zero.json")
+        assertEquals(listOf("NVIDIA GeForce RTX 4070"), s.adapters.map { it.name })
+    }
+
+    @Test(timeout = 120_000)
+    fun `a D3DKMT query that hangs does not stop the snapshot`() {
+        // The real query, made to sleep for ten minutes.
+        val query = "st = D3DKMTQueryAdapterInfo(ref q);"
+        val started = System.nanoTime()
+        val s = replay(
+            "recorded-host-laptop.json", liveKmt = true,
+            extra = listOf(query to "System.Threading.Thread.Sleep(600000); $query"),
+        )
+        val tookMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(listOf(arc, rtx), s.adapters.map { it.name })
+        assertTrue("snapshot took $tookMs ms", tookMs < 30_000)
+    }
+
+    @Test(timeout = 120_000)
+    fun `no DXGI rows and no WMI rows is reported as an error, not as no GPU`() {
+        val s = replay("recorded-sandbox-gpupv.json", noDxgi = true, noWmi = true)
+        assertEquals(emptyList<String>(), s.adapters.map { it.name })
+        assertNotNull("error missing", s.error)
     }
 
     private fun nvidiaAdapter(s: GpuSnapshot): GpuAdapter {

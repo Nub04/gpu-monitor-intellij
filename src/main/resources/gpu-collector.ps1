@@ -151,36 +151,72 @@ public static class KmtEnum {
     [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref KmtCloseAdapter c);
     const int KMTQAITYPE_ADAPTERTYPE = 15;
 
+    // Set when the last call gave up waiting; for -DebugDump.
+    public static bool TimedOut;
+
     // One row per adapter: LUID, D3DKMT_ADAPTERTYPE bits, query status (0 = ok).
     // An empty list means the types are unknown, never "no adapters".
-    public static List<object[]> GetAdapterTypes() {
+    //
+    // Runs on its own thread and gives up after timeoutMs: a driver that never
+    // returns from the query would otherwise hold the collector before its
+    // first snapshot for good. The abandoned thread is a background thread and
+    // does not keep the process alive.
+    public static List<object[]> GetAdapterTypes(int timeoutMs) {
+        List<object[]> result = null;
+        var t = new System.Threading.Thread(() => {
+            try { result = Enumerate(); } catch (Exception) { result = null; }
+        });
+        t.IsBackground = true;
+        t.Start();
+        if (!t.Join(timeoutMs)) { TimedOut = true; return new List<object[]>(); }
+        return result ?? new List<object[]>();
+    }
+
+    static void Close(IntPtr infos, int i, int sz) {
+        try {
+            var c = new KmtCloseAdapter { hAdapter = (uint)Marshal.ReadInt32(IntPtr.Add(infos, i * sz)) };
+            D3DKMTCloseAdapter(ref c);
+        } catch (Exception) { }
+    }
+
+    static List<object[]> Enumerate() {
         var list = new List<object[]>();
         var e = new KmtEnumAdapters2();
-        try {
-            if (D3DKMTEnumAdapters2(ref e) != 0 || e.NumAdapters == 0) return list;
-        } catch (Exception) { return list; }
+        if (D3DKMTEnumAdapters2(ref e) != 0 || e.NumAdapters == 0) return list;
         int sz = Marshal.SizeOf(typeof(KmtAdapterInfo));
         e.pAdapters = Marshal.AllocHGlobal(sz * (int)e.NumAdapters);
+        bool[] closed = null;
         try {
-            // Fails with STATUS_BUFFER_TOO_SMALL if an adapter arrived in between.
+            // Fails with STATUS_BUFFER_TOO_SMALL if an adapter arrived in between;
+            // then no handle was opened.
             if (D3DKMTEnumAdapters2(ref e) != 0) return list;
+            closed = new bool[e.NumAdapters];
             for (int i = 0; i < e.NumAdapters; i++) {
-                var ai = (KmtAdapterInfo)Marshal.PtrToStructure(IntPtr.Add(e.pAdapters, i * sz), typeof(KmtAdapterInfo));
-                IntPtr buf = Marshal.AllocHGlobal(4);
-                int st; uint type;
+                IntPtr buf = IntPtr.Zero;
                 try {
+                    var ai = (KmtAdapterInfo)Marshal.PtrToStructure(IntPtr.Add(e.pAdapters, i * sz), typeof(KmtAdapterInfo));
+                    buf = Marshal.AllocHGlobal(4);
                     Marshal.WriteInt32(buf, 0);
                     var q = new KmtQueryAdapterInfo { hAdapter = ai.hAdapter, Type = KMTQAITYPE_ADAPTERTYPE, pData = buf, DataSize = 4 };
+                    int st;
                     st = D3DKMTQueryAdapterInfo(ref q);
-                    type = (uint)Marshal.ReadInt32(buf);
+                    uint type = (uint)Marshal.ReadInt32(buf);
+                    list.Add(new object[] { ((long)(uint)ai.LuidHigh << 32) | ai.LuidLow, type, st });
+                } catch (Exception) {
+                    // This adapter's type stays unknown; the others still count.
                 } finally {
-                    Marshal.FreeHGlobal(buf);
-                    var c = new KmtCloseAdapter { hAdapter = ai.hAdapter };
-                    D3DKMTCloseAdapter(ref c);
+                    if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+                    Close(e.pAdapters, i, sz);
+                    closed[i] = true;
                 }
-                list.Add(new object[] { ((long)(uint)ai.LuidHigh << 32) | ai.LuidLow, type, st });
             }
-        } finally { Marshal.FreeHGlobal(e.pAdapters); }
+        } finally {
+            // Whatever ended the loop, every handle the kernel opened is closed.
+            if (closed != null) {
+                for (int i = 0; i < closed.Length; i++) if (!closed[i]) Close(e.pAdapters, i, sz);
+            }
+            Marshal.FreeHGlobal(e.pAdapters);
+        }
         return list;
     }
 }
@@ -295,18 +331,27 @@ try { Add-Type -TypeDefinition $DxgiSrc -IgnoreWarnings -ErrorAction Stop } catc
 # an indirect-display adapter (Remote Display in Windows Sandbox, a USB display
 # adapter on a laptop) and a display-only software adapter, both under the
 # name and PCI IDs of the GPU that renders for them. The kernel's adapter type
-# tells them apart; WMI's present PCI devices catch the same GPU listed twice
-# when it does not answer. Whenever neither source is sure, the row is kept:
-# a stray extra entry is better than a missing GPU.
-$KmtRender = 0x1; $KmtSoftware = 0x4; $KmtIndirectDisplay = 0x40
+# tells them apart. When it does not answer, WMI's present devices and the
+# GPU counters pick among rows that share PCI IDs (see Select-DxgiAdapters).
+# Whenever no source is sure, the row is kept: a stray extra entry is better
+# than a missing GPU.
+$KmtRender = 0x1; $KmtDisplay = 0x2; $KmtSoftware = 0x4; $KmtIndirectDisplay = 0x40
+# D3DKMT_ADAPTERTYPE defines bits 0-13. A type with higher bits set, or with
+# neither Render nor Display, is not a real answer (a query that reported
+# success without writing reads as 0) and counts as unknown.
+$KmtDefinedBits = [long]0x3FFF
+$KmtTimeoutMs = 3000
 
 $KmtTypeByLuid = @{}
 try {
-    foreach ($k in [KmtEnum]::GetAdapterTypes()) {
+    foreach ($k in [KmtEnum]::GetAdapterTypes($KmtTimeoutMs)) {
         if ([int]$k[2] -ne 0) { continue }   # query failed: type unknown
+        $kt = [uint32]$k[1]
+        if (-not ($kt -band ($KmtRender -bor $KmtDisplay))) { continue }
+        if ([long]$kt -band (-bnot $KmtDefinedBits)) { continue }
         $kl = [long]$k[0]
         $kk = '{0:x}_{1:x}' -f [uint64](($kl -shr 32) -band 0xFFFFFFFF), [uint64]($kl -band 0xFFFFFFFF)
-        $KmtTypeByLuid[$kk] = [uint32]$k[1]
+        $KmtTypeByLuid[$kk] = $kt
     }
 } catch { $script:KmtErr = $_.Exception.Message }
 
@@ -326,8 +371,8 @@ function Test-VirtualController($c) {
 $VideoControllers = @(Get-CimInstance Win32_VideoController)
 
 # How many present devices WMI knows per PCI vendor/device/subsystem and per
-# name. DXGI may list one GPU under several LUIDs; it is never listed more
-# often than WMI has devices for it.
+# name. A GPU whose type the kernel did not give is never listed more often
+# than WMI has devices for it.
 $WmiCountByPci = @{}; $WmiCountByName = @{}
 foreach ($c in $VideoControllers) {
     if (Test-VirtualController $c) { continue }
@@ -339,9 +384,11 @@ foreach ($c in $VideoControllers) {
     if ($nk) { $WmiCountByName[$nk] = [int]$WmiCountByName[$nk] + 1 }
 }
 
+# Every DXGI row that may be a GPU. Rows that certainly are not are dropped
+# here; the choice among look-alikes waits for the counters, per sample.
 $DxgiAdapters = @()
 $DxgiRowCount = 0
-$seenLuid = @{}; $keptByPci = @{}
+$seenLuid = @{}
 try {
     foreach ($row in [DxgiEnum]::GetAdapters()) {
         $DxgiRowCount++
@@ -359,20 +406,20 @@ try {
         $luidKey = ('{0:x}_{1:x}' -f $high, $low)
         # The same adapter twice (one LUID, whatever the spelling).
         if ($seenLuid.ContainsKey($luidKey)) { continue }
+        $seenLuid[$luidKey] = $true
+        $render = $false
         $type = $KmtTypeByLuid[$luidKey]
         if ($null -ne $type) {
             if ($type -band $KmtSoftware) { continue }
             if ($type -band $KmtIndirectDisplay) { continue }
             if (-not ($type -band $KmtRender)) { continue }   # display-only
+            $render = $true
         }
         $name = [string]$row[0]
         $pciKey = '{0:X4}_{1:X4}_{2:X8}' -f $vid, $did, $sub
-        $allowed = 0
-        if ($WmiCountByPci.ContainsKey($pciKey)) { $allowed = $WmiCountByPci[$pciKey] }
-        elseif ($WmiCountByName.ContainsKey($name.Trim().ToLower())) { $allowed = $WmiCountByName[$name.Trim().ToLower()] }
-        if ($allowed -gt 0 -and [int]$keptByPci[$pciKey] -ge $allowed) { continue }
-        $keptByPci[$pciKey] = [int]$keptByPci[$pciKey] + 1
-        $seenLuid[$luidKey] = $true
+        $wmiCap = 0
+        if ($WmiCountByPci.ContainsKey($pciKey)) { $wmiCap = $WmiCountByPci[$pciKey] }
+        elseif ($WmiCountByName.ContainsKey($name.Trim().ToLower())) { $wmiCap = $WmiCountByName[$name.Trim().ToLower()] }
         $vendor = 'other'
         if ($vid -eq 0x10DE) { $vendor = 'nvidia' }
         elseif ($vid -eq 0x8086) { $vendor = 'intel' }
@@ -382,15 +429,68 @@ try {
             vendor  = $vendor
             vramMB  = [math]::Round([long]$row[2] / 1MB, 0)
             luidKey = $luidKey
+            pciKey  = $pciKey
+            render  = $render
+            wmiCap  = $wmiCap
         }
     }
 } catch { $script:DxgiEnumErr = $_.Exception.Message }
+
+# The adapters to show for one sample, in DXGI order.
+#
+# Rows the kernel calls Render are always shown. Among the other rows that
+# share PCI vendor/device/subsystem, at most as many as WMI has devices for
+# (less those already shown) are kept, and an integrated GPU, which a machine
+# never has twice, once; rows whose LUID the counters know come first, since
+# a display-only copy has no engines and no memory of its own. With no cap
+# every row is kept. Last, rows of unknown type that the counters do not know
+# are dropped when the counters know any adapter, as before.
+function Select-DxgiAdapters($counterLuids) {
+    $keep = @{}
+    $groups = [ordered]@{}
+    foreach ($dx in $DxgiAdapters) {
+        if (-not $groups.Contains($dx.pciKey)) { $groups[$dx.pciKey] = New-Object System.Collections.Generic.List[object] }
+        $groups[$dx.pciKey].Add($dx)
+    }
+    foreach ($g in $groups.Values) {
+        $known = @($g | Where-Object { $_.render })
+        $unknown = @($g | Where-Object { -not $_.render })
+        foreach ($dx in $known) { $keep[$dx.luidKey] = $true }
+        if ($unknown.Count -eq 0) { continue }
+        $cap = 0
+        foreach ($dx in $g) { if ($dx.wmiCap -gt $cap) { $cap = $dx.wmiCap } }
+        $room = $unknown.Count
+        if ($cap -gt 0) { $room = $cap - $known.Count }
+        elseif ($g.Count -gt 1 -and @($g | Where-Object { $_.vramMB -gt 512 }).Count -eq 0) { $room = 1 - $known.Count }
+        if ($room -le 0) { continue }
+        $ordered = @($unknown | Where-Object { $counterLuids.ContainsKey($_.luidKey) }) +
+                   @($unknown | Where-Object { -not $counterLuids.ContainsKey($_.luidKey) })
+        foreach ($dx in @($ordered | Select-Object -First $room)) { $keep[$dx.luidKey] = $true }
+    }
+    # Only filter when the counters and DXGI agree on at least one LUID. If
+    # none matches (LUID format change, counters re-keyed mid-session), the
+    # filter would drop every adapter and the widget would show nothing.
+    $anyCounted = $false
+    foreach ($dx in $DxgiAdapters) { if ($counterLuids.ContainsKey($dx.luidKey)) { $anyCounted = $true; break } }
+    $chosen = @()
+    foreach ($dx in $DxgiAdapters) {
+        if (-not $keep.ContainsKey($dx.luidKey)) { continue }
+        if ($anyCounted -and -not $dx.render -and -not $counterLuids.ContainsKey($dx.luidKey)) { continue }
+        $chosen += $dx
+    }
+    return ,$chosen
+}
 
 # Driver versions by adapter name (best effort)
 $DriverByName = @{}
 foreach ($c in $VideoControllers) {
     if ($c.Name -and -not $DriverByName.ContainsKey($c.Name)) { $DriverByName[$c.Name] = [string]$c.DriverVersion }
 }
+
+# Neither DXGI nor WMI listed any display device: the adapter list could not
+# be read, which is not the same as "no GPU".
+$script:AdapterError = $null
+if ($DxgiRowCount -eq 0 -and $VideoControllers.Count -eq 0) { $script:AdapterError = 'could not read adapters' }
 
 # Fallback inventory, only when DXGI itself gave nothing. When DXGI did list
 # adapters and every one was dropped above, there is no GPU, and WMI must not
@@ -554,16 +654,10 @@ function Get-Snapshot {
     # of the iGPU); those would sit in the status bar at 0% forever.
     $counterLuids = @{}
     foreach ($k in @($dedByLuid.Keys) + @($shrByLuid.Keys) + @($engByLuid.Keys)) { $counterLuids[$k] = $true }
-    # Only filter when the counters and DXGI agree on at least one LUID. If
-    # none matches (LUID format change, counters re-keyed mid-session), the
-    # filter would drop every adapter and the widget would show nothing.
-    $filterDxgi = $false
-    foreach ($dx in $DxgiAdapters) { if ($counterLuids.ContainsKey($dx.luidKey)) { $filterDxgi = $true; break } }
 
     if ($DxgiAdapters.Count -gt 0) {
-        foreach ($dx in $DxgiAdapters) {
+        foreach ($dx in (Select-DxgiAdapters $counterLuids)) {
             $luid = $dx.luidKey
-            if ($filterDxgi -and -not $counterLuids.ContainsKey($luid)) { continue }
             $engOut = @{}; $engMax = 0.0
             if ($engByLuid.ContainsKey($luid)) {
                 foreach ($k in @($engByLuid[$luid].Keys)) {
@@ -594,6 +688,7 @@ function Get-Snapshot {
                 fanPct      = $null
                 driver      = $null
                 source      = 'dxgi+perf-counters'
+                luid        = $luid
             }
             if ($dedByLuid.ContainsKey($luid)) { $a.memUsedMB = [math]::Round($dedByLuid[$luid] / 1MB, 0) }
             if ($shrByLuid.ContainsKey($luid)) { $a.memSharedMB = [math]::Round($shrByLuid[$luid] / 1MB, 0) }
@@ -699,6 +794,7 @@ function Get-Snapshot {
         platform  = 'windows'
         adapters  = $adapters
         processes = $procs
+        error     = $script:AdapterError
     }
 }
 
@@ -708,9 +804,10 @@ if ($DebugDump) {
     if ($script:DxgiEnumErr)    { Write-Output ("DxgiEnum ERROR: " + $script:DxgiEnumErr) }
     Write-Output '--- DXGI adapters ---'
     foreach ($dx in $DxgiAdapters) {
-        Write-Output ("name={0} | vendor={1} | vramMB={2} | luidKey={3}" -f $dx.name, $dx.vendor, $dx.vramMB, $dx.luidKey)
+        Write-Output ("name={0} | vendor={1} | vramMB={2} | luidKey={3} | render={4} | wmiCap={5}" -f $dx.name, $dx.vendor, $dx.vramMB, $dx.luidKey, $dx.render, $dx.wmiCap)
     }
     if ($script:KmtErr) { Write-Output ("KMT ERROR: " + $script:KmtErr) }
+    if ([KmtEnum]::TimedOut) { Write-Output ("KMT: timed out after " + $KmtTimeoutMs + " ms") }
     Write-Output ('--- DXGI rows: ' + $DxgiRowCount + '; D3DKMT adapter types ---')
     foreach ($k in @($KmtTypeByLuid.Keys)) { Write-Output ("luidKey={0} | type=0x{1:x}" -f $k, $KmtTypeByLuid[$k]) }
     Write-Output ('--- NVIDIA (' + $(if ($script:UseNvml) { 'NVML' } else { 'nvidia-smi' }) + ') ---')

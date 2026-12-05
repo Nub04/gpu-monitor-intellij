@@ -19,6 +19,8 @@ data class GpuAdapter(
     val fanPct: Double? = null,
     val driver: String? = null,
     val source: String? = null,
+    /** The adapter's LUID as the Windows collector keys it ("high_low", hex); null elsewhere. */
+    val luid: String? = null,
 )
 
 data class GpuProcessInfo(
@@ -33,4 +35,6 @@ data class GpuSnapshot(
     val platform: String = "",
     val adapters: List<GpuAdapter> = emptyList(),
     val processes: List<GpuProcessInfo> = emptyList(),
+    /** Set when the source ran but could not read the adapter list, so an empty list proves nothing. */
+    val error: String? = null,
 )
