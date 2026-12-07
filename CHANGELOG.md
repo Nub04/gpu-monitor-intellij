@@ -8,9 +8,9 @@
 - NVIDIA sensors next to the helper come from `nvidia-smi`, under these rules:
   - Only `nvidia-smi` at its install paths is run (`System32`, then `NVIDIA Corporation\NVSMI` under Program Files), never one found through `PATH`.
   - It runs only on samples where the helper reports no NVIDIA GPU in a sleep state (D1 to D3). It queries every NVIDIA GPU, so one sleeping GPU is enough to hold it back.
-  - A GPU found asleep is not queried again until it does work (1 % or more).
-  - After 30 s without work the sensors pause so the GPU can go to sleep, and resume when it works again.
-  - If the GPU stays awake for 5 minutes while paused, something else keeps it awake: the sensors resume, and no pause is tried for 30 minutes.
+  - The sensors pause when a GPU is found asleep, or after 30 s without work (under 1 % load) so the GPU can go to sleep.
+  - Paused sensors resume when an NVIDIA GPU does work (1 % or more), or when the power state has been unknown for 10 s.
+  - They also resume when the GPU has stayed awake for 5 minutes in a row while paused: something else keeps it awake, so the pause gains nothing. No idle pause is then tried for 30 minutes.
   - Without a power state (older Windows, some VMs) the sensors stay on, as before.
   - While a GPU sleeps the widget shows `asleep` for it and no sensor values; while sensors are paused the tooltip and dashboard say so.
 - The PowerShell collector loads `nvml.dll` from System32 only, and only when Windows lists an NVIDIA adapter, and looks for `nvidia-smi` at its install paths only.

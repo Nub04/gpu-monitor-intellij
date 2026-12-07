@@ -12,12 +12,12 @@ import java.util.TreeMap
  *
  * - nvidia-smi runs only on samples where no NVIDIA GPU reports a sleep
  *   state. It queries every NVIDIA GPU, so one asleep is enough to hold it.
- * - A GPU found asleep is not queried again until it does work (util of
- *   1 % or more on any NVIDIA GPU).
- * - After 30 s without work the sensors pause so the GPU can go to sleep.
- * - If the GPU stays awake for 5 minutes while paused, something else is
- *   holding it awake and the pause gains nothing: the sensors resume and no
- *   idle pause is tried for 30 minutes.
+ * - The sensors pause when a GPU is found asleep, or after 30 s without
+ *   work so the GPU can go to sleep.
+ * - Paused sensors resume when an NVIDIA GPU does work (util of 1 % or
+ *   more), or when it has stayed awake for 5 minutes in a row while paused:
+ *   something else is holding it awake and the pause gains nothing. After
+ *   that no idle pause is tried for 30 minutes.
  * - Without a power state (older Windows, a VM) there is no way to tell, and
  *   the sensors stay on, as the PowerShell collector always read them. A
  *   power state lost while paused resumes them after 10 s.
