@@ -1,3 +1,6 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.gradle.api.tasks.testing.logging.TestLogEvent
+import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import java.security.MessageDigest
 
 plugins {
@@ -41,6 +44,17 @@ intellijPlatform {
         }
     }
     buildSearchableOptions = false
+
+    // The plugin verifier (verifyPlugin) against the oldest IDE the plugin
+    // supports (sinceBuild 261: IntelliJ IDEA 2026.1) and the newest release
+    // when this was written. -PverifyIdes=<version>,<version> to choose others.
+    pluginVerification {
+        ides {
+            providers.gradleProperty("verifyIdes").orElse("2026.1,2026.3.1").get()
+                .split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                .forEach { create(IntelliJPlatformType.IntellijIdea, it) }
+        }
+    }
 }
 
 kotlin {
@@ -60,6 +74,26 @@ kotlin {
 
 tasks.test {
     maxHeapSize = "256m"
+    // Every test's result and the totals in the log, so a CI log shows which
+    // tests ran on which system: the Windows-only ones are skipped elsewhere.
+    testLogging {
+        events(TestLogEvent.PASSED, TestLogEvent.SKIPPED, TestLogEvent.FAILED)
+        exceptionFormat = TestExceptionFormat.FULL
+    }
+    val os = System.getProperty("os.name")
+    addTestListener(object : TestListener {
+        override fun beforeSuite(suite: TestDescriptor) {}
+        override fun beforeTest(testDescriptor: TestDescriptor) {}
+        override fun afterTest(testDescriptor: TestDescriptor, result: TestResult) {}
+        override fun afterSuite(suite: TestDescriptor, result: TestResult) {
+            if (suite.parent == null) {
+                println(
+                    "Tests on $os: ${result.testCount} run, ${result.successfulTestCount} passed, " +
+                        "${result.failedTestCount} failed, ${result.skippedTestCount} skipped"
+                )
+            }
+        }
+    })
 }
 
 // RealHelperTest as a plain JUnit run, outside the IntelliJ Platform test
@@ -89,7 +123,8 @@ tasks.register<JavaExec>("realHelperTest") {
 // win-arm64. Each one found is packed into the plugin jar as
 // /helpers/<rid>/gpumon.exe, and its SHA-256 is compiled into the plugin
 // (HelperHashes). With none given, the build works the same and the plugin
-// has no bundled helper. CI builds the two helpers from collector/.
+// has no bundled helper. CI builds the two helpers from collector/ and
+// packages with -PrequireHelpers, which fails the build unless both are there.
 
 abstract class BundleHelpers : DefaultTask() {
     @get:Internal
@@ -97,6 +132,10 @@ abstract class BundleHelpers : DefaultTask() {
 
     @get:Input
     abstract val rids: ListProperty<String>
+
+    /** Fail unless every rid has a helper (-PrequireHelpers). */
+    @get:Input
+    abstract val requireHelpers: Property<Boolean>
 
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -115,7 +154,7 @@ abstract class BundleHelpers : DefaultTask() {
         val src = sourcesDir.get().asFile.apply { deleteRecursively(); mkdirs() }
         val hashes = rids.get().associateWith { rid ->
             val exe = helpersDir.get().file("$rid/gpumon.exe").asFile
-            if (!exe.isFile) {
+            if (!exe.isFile || exe.length() == 0L) {
                 ""
             } else {
                 exe.copyTo(File(res, "helpers/$rid/gpumon.exe"))
@@ -124,6 +163,12 @@ abstract class BundleHelpers : DefaultTask() {
             }
         }
         hashes.forEach { (rid, sha) -> logger.lifecycle("gpumon.exe for $rid: ${sha.ifEmpty { "not bundled" }}") }
+        val missing = hashes.filterValues { it.isEmpty() }.keys
+        if (requireHelpers.get() && missing.isNotEmpty()) {
+            throw GradleException(
+                "-PrequireHelpers: no gpumon.exe (or an empty one) for ${missing.joinToString(", ")} in ${helpersDir.get().asFile}"
+            )
+        }
         val consts = hashes.entries.joinToString("\n") { (rid, sha) ->
             "    const val ${rid.uppercase().replace('-', '_')}: String = \"$sha\""
         }
@@ -153,6 +198,8 @@ abstract class BundleHelpers : DefaultTask() {
 val bundleHelpers = tasks.register<BundleHelpers>("bundleHelpers") {
     helpersDir.set(layout.projectDirectory.dir(providers.gradleProperty("gpumonHelpers").orElse("helpers")))
     rids.set(listOf("win-x64", "win-arm64"))
+    // -PrequireHelpers alone means true.
+    requireHelpers.set(providers.gradleProperty("requireHelpers").map { it != "false" }.orElse(false))
     resourcesDir.set(layout.buildDirectory.dir("generated/helpers/resources"))
     sourcesDir.set(layout.buildDirectory.dir("generated/helpers/kotlin"))
 }
