@@ -20,6 +20,8 @@ jars=("$work"/zip/*/lib/gpu-monitor-*.jar)
 jar=${jars[0]}
 unzip -q "$jar" -d "$work/jar"
 
+lic=("$work"/zip/*/LICENSE)
+[ -f "${lic[0]}" ] || { echo "LICENSE missing from the zip" >&2; exit 1; }
 [ -f "$work/jar/META-INF/LICENSE" ] || { echo "META-INF/LICENSE missing from the plugin jar" >&2; exit 1; }
 
 # The compiled-in values, as javap prints the constants.

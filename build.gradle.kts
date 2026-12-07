@@ -146,6 +146,11 @@ kotlin.sourceSets.named("main") {
 }
 
 tasks.processResources {
-    // The plugin's own licence, next to the third-party notices.
+    // The plugin's own licence, in the jar ...
     from(layout.projectDirectory.file("LICENSE")) { into("META-INF") }
+}
+
+tasks.prepareSandbox {
+    // ... and at the top of the plugin zip.
+    from(layout.projectDirectory.file("LICENSE")) { into(pluginName) }
 }
