@@ -131,4 +131,19 @@ class PrivateCopyTest {
             c.delete()
         }
     }
+
+    @Test
+    fun `on Windows a copy still in use for a moment is removed once it is free`() {
+        assumeTrue("Windows only", System.getProperty("os.name").startsWith("Windows"))
+        val c = copy()
+        val lock = c.check().lock!!
+        val t = Thread {
+            Thread.sleep(300)
+            lock.close()
+        }
+        t.start()
+        c.delete()
+        t.join()
+        assertFalse(Files.exists(c.dir))
+    }
 }

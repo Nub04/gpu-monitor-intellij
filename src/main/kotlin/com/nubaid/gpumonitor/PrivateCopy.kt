@@ -68,8 +68,25 @@ internal class PrivateCopy private constructor(
         }
     }
 
-    /** Remove the folder and the file. Fails quietly for a file still in use. */
-    fun delete() = deleteTree(dir)
+    /**
+     * Remove the folder and the file. Windows can keep a program's file in
+     * use for a moment after the program has exited (and an antivirus scan
+     * can too), so this keeps trying for up to [waitMs]. A folder that still
+     * cannot be removed is left for [deleteStale] in the next session.
+     */
+    fun delete(waitMs: Long = 1000) {
+        val end = System.nanoTime() + waitMs * 1_000_000
+        while (true) {
+            deleteTree(dir)
+            if (!Files.exists(dir) || System.nanoTime() >= end) return
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            }
+        }
+    }
 
     companion object {
         private val isWindows = System.getProperty("os.name").startsWith("Windows")
