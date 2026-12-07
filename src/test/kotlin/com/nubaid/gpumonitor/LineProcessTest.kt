@@ -90,6 +90,76 @@ class LineProcessTest {
         lp.stop() // idempotent
     }
 
+    @Test
+    fun `a program given by bare name is refused`() {
+        // Windows looks for a bare name in the current directory before System32.
+        val e = runCatching { LineProcess(listOf("sh", "-c", "echo"), "test-reader", onLine = {}, onExit = {}) }
+        assertTrue("started anyway", e.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test(timeout = 20_000)
+    fun `the child runs in the directory it is given`() {
+        val dir = File("build/tmp/line-process-cwd").apply { mkdirs() }.canonicalFile
+        val lines = LinkedBlockingQueue<String>()
+        val lp = LineProcess(sh("pwd -P"), "test-reader", onLine = { lines.add(it) }, onExit = {}, directory = dir)
+        try {
+            assertEquals(dir.path, lines.poll(10, TimeUnit.SECONDS))
+        } finally {
+            lp.stop()
+        }
+    }
+
+    @Test(timeout = 20_000)
+    fun `send writes a line to the child's stdin`() {
+        val lines = LinkedBlockingQueue<String>()
+        val lp = LineProcess(
+            sh("echo up; read l; echo \"got \$l\"; exec sleep 30"), "test-reader",
+            onLine = { lines.add(it) }, onExit = {},
+        )
+        try {
+            assertEquals("up", lines.poll(10, TimeUnit.SECONDS))
+            lp.send("processes 1")
+            assertEquals("got processes 1", lines.poll(10, TimeUnit.SECONDS))
+        } finally {
+            lp.stop()
+        }
+    }
+
+    @Test(timeout = 20_000)
+    fun `stop by end of input lets a child that watches stdin exit by itself`() {
+        // The helper exits when its stdin closes; it is only terminated if it
+        // is still running after the grace period.
+        val marker = File("build/tmp/line-process-eof-${System.nanoTime()}").absoluteFile
+        val started = CountDownLatch(1)
+        val lp = LineProcess(
+            sh("echo up; cat > /dev/null; echo bye > '${marker.path}'; exit 0"), "test-reader",
+            onLine = { started.countDown() }, onExit = {}, stopByClosingStdin = true,
+        )
+        try {
+            assertTrue(started.await(10, TimeUnit.SECONDS))
+            lp.stop()
+            assertFalse("child still alive after stop()", lp.process.isAlive)
+            assertEquals("exit code", 0, lp.process.exitValue())
+            assertEquals("bye", marker.readText().trim())
+        } finally {
+            marker.delete()
+        }
+    }
+
+    @Test(timeout = 20_000)
+    fun `stop by end of input still ends a child that ignores stdin`() {
+        val started = CountDownLatch(1)
+        val lp = LineProcess(
+            sh("echo up; exec sleep 60"), "test-reader",
+            onLine = { started.countDown() }, onExit = {}, stopByClosingStdin = true,
+        )
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+        val t0 = System.nanoTime()
+        lp.stop(graceMs = 500)
+        assertFalse("child still alive after stop()", lp.process.isAlive)
+        assertTrue("stop took too long", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0) < 5_000)
+    }
+
     @Test(timeout = 20_000)
     fun `a child that closes its stdout but keeps running is ended before its exit is reported`() {
         // The supervisor treats onExit as "the collector is gone" and never calls

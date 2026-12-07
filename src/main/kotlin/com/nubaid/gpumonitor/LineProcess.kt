@@ -1,5 +1,6 @@
 package com.nubaid.gpumonitor
 
+import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
@@ -8,10 +9,17 @@ import java.util.concurrent.TimeUnit
  *
  * Platform-free so it can be tested against fake children.
  *
+ * - The program is given by absolute path and runs in [directory]. Windows
+ *   looks for a bare program name in the current directory first, so an IDE
+ *   started inside an untrusted checkout would run that checkout's copy.
  * - stderr is discarded. Nothing ever read it, so a child that wrote more
  *   than the pipe buffer to stderr (a few KB on Windows)
  *   blocked forever on that write: no more snapshots, and since the process
  *   was still alive, no restart either.
+ * - stdin stays open for [send]. With [stopByClosingStdin], [stop] closes it
+ *   first and gives the child the grace period to exit by itself (the helper
+ *   exits at end of input), and only then terminates it. On Windows
+ *   Process.destroy() is TerminateProcess, so there is no gentler signal.
  * - [onExit] fires once when stdout reaches end of stream, unless [stop] was
  *   called first; a deliberate stop is not a crash and must not be retried.
  *   By then the child has exited or been ended.
@@ -28,15 +36,28 @@ internal class LineProcess(
      * [onExit] like any other crash and restarted with back-off.
      */
     firstLineTimeoutMs: Long = 0,
+    /** The child's working directory; null keeps the IDE's. */
+    directory: File? = null,
+    /** Called with a copy of the IDE's environment to remove what the child must not inherit. */
+    environment: ((MutableMap<String, String>) -> Unit)? = null,
+    private val stopByClosingStdin: Boolean = false,
 ) {
     private val startedAt = System.nanoTime()
 
     @Volatile
     private var stopped = false
 
-    val process: Process = ProcessBuilder(command)
-        .redirectError(ProcessBuilder.Redirect.DISCARD)
-        .start()
+    private val stdinLock = Any()
+
+    val process: Process
+
+    init {
+        require(command.isNotEmpty() && File(command[0]).isAbsolute) { "not an absolute program path: ${command.firstOrNull()}" }
+        val pb = ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD)
+        if (directory != null) pb.directory(directory)
+        environment?.invoke(pb.environment())
+        process = pb.start()
+    }
 
     @Volatile
     private var sawLine = false
@@ -66,7 +87,7 @@ internal class LineProcess(
             }
         }
         // Close our end of stdin too; otherwise each run leaks a pipe handle.
-        runCatching { process.outputStream.close() }
+        closeStdin()
         if (stopped) return
         val livedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
         // End of stdout is not always the end of the child: one that closed
@@ -77,10 +98,33 @@ internal class LineProcess(
         if (!stopped) onExit(livedMs)
     }
 
-    /** Terminate the child. Safe to call more than once and from any thread. */
+    /** Write one line to the child's stdin. Ignored once the child or its stdin is gone. */
+    fun send(line: String) {
+        synchronized(stdinLock) {
+            runCatching {
+                val out = process.outputStream
+                out.write((line + "\n").toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+            }
+        }
+    }
+
+    private fun closeStdin() {
+        synchronized(stdinLock) { runCatching { process.outputStream.close() } }
+    }
+
+    /** End the child. Safe to call more than once and from any thread. */
     fun stop(graceMs: Long = 2000) {
         stopped = true
-        terminate(graceMs)
+        if (stopByClosingStdin) {
+            // Both waits together stay within graceMs.
+            val reapMs = minOf(500L, graceMs / 2)
+            closeStdin()
+            val exited = runCatching { process.waitFor(graceMs - reapMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (!exited) runCatching { process.destroyForcibly().waitFor(reapMs, TimeUnit.MILLISECONDS) }
+        } else {
+            terminate(graceMs)
+        }
     }
 
     private fun terminate(graceMs: Long) {
