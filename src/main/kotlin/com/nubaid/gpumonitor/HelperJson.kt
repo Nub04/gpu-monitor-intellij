@@ -168,21 +168,24 @@ internal class HelperStream(
         private set
 
     /**
-     * True from the first line after the first that has counter data. When
-     * gpumon opened its GPU counter query, that is its second line, and every
-     * later line has counter data too, whatever the GPUs are doing. When the
-     * query could not be opened, no line has any (source "dxgi"), so the
-     * helper never counts as working; GPU Monitor for VS Code has the same
-     * rule.
+     * True from the second adapter line on. When gpumon opened its GPU counter
+     * query, that line and every later one has counter data, whatever the
+     * GPUs are doing. When the query could not be opened, every line is
+     * counter-free (source "dxgi"): the helper still counts as working and is
+     * kept, since it lists the GPUs and the PowerShell collector reads the
+     * same counter sets, and the GPUs are shown with no load ([counterFree]).
      */
-    @Volatile
-    var working = false
-        private set
+    val working: Boolean get() = snapshots >= 2
 
-    /** True once a line after the first came without counter data (see [working]). */
+    /**
+     * True while the latest line after the first came without counter data:
+     * the GPU counters could not be read, so no load is shown
+     * ([GpuAdapter.noLoad]). Logged once.
+     */
     @Volatile
     var counterFree = false
         private set
+    private var counterFreeLogged = false
 
     /** How many adapters DXGI listed, hidden ones included, from the latest diag line; null before the first. */
     private var dxgiCount: Int? = null
@@ -240,7 +243,14 @@ internal class HelperStream(
                 // The first line comes before the counters are open: adapters and
                 // power states only, no readings, so nothing is shown from it.
                 if (first) return null
-                if (l.counters) working = true else counterFree = true
+                counterFree = !l.counters
+                if (counterFree && !counterFreeLogged) {
+                    counterFreeLogged = true
+                    log(
+                        "gpumon.exe: the GPU performance counters could not be read, so no GPU load is shown; " +
+                            "the GPUs are still listed and NVIDIA sensors still come from nvidia-smi",
+                    )
+                }
                 held = null
                 if (!holdTried && dxgiCount == null && l.counters && HelperJson.listed(l.adapters).isEmpty()) {
                     holdTried = true
@@ -255,7 +265,8 @@ internal class HelperStream(
 
     private fun snapshot(r: HelperJson.Reading): GpuSnapshot {
         val listed = HelperJson.listed(r.adapters)
-        val models = nvidia?.apply(listed.map { it.model }, listed.map { it.power }, clock(), r.onBattery) ?: listed.map { it.model }
+        val base = listed.map { if (r.counters) it.model else it.model.copy(noLoad = true) }
+        val models = nvidia?.apply(base, listed.map { it.power }, clock(), r.onBattery) ?: base
         return HelperJson.toSnapshot(r, dxgiCount == 0, models)
     }
 

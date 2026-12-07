@@ -149,15 +149,29 @@ class HelperStreamTest {
     }
 
     @Test
-    fun `counter-free lines never make the helper count as working, its first counter line does`() {
+    fun `without GPU counters the GPUs are listed with load not available, and the log says why once`() {
         // gpumon prints every line with source "dxgi" when its GPU counter
-        // query could not be opened (gpumon.cs: HasCounters).
-        val s = HelperStream(nvidia = null)
-        val free = lines("derived-no-counters.jsonl")
-        for (l in free) s.accept(l)
-        assertFalse("working after ${free.size} counter-free lines", s.working)
-        s.accept(lines("recorded-host-laptop.jsonl")[1])
+        // query could not be opened (gpumon.cs: HasCounters). Nothing measured
+        // a load then, so none is shown.
+        val logged = mutableListOf<String>()
+        val s = HelperStream(nvidia = null, log = { logged += it })
+        val out = lines("derived-no-counters.jsonl").mapNotNull { s.accept(it) }
+        assertEquals(2, out.size)
+        for (snap in out) {
+            assertEquals("iGPU n/a · dGPU n/a", GpuStatusText.label(snap))
+            assertTrue(GpuStatusText.tooltip(snap), GpuStatusText.tooltip(snap).contains("Utilization: not available"))
+        }
+        assertEquals(logged.toString(), 1, logged.count { it.contains("GPU performance counters could not be read") })
+        // The helper is kept: it still lists the GPUs, and a restart would change nothing.
         assertTrue(s.working)
+    }
+
+    @Test
+    fun `a counter line after counter-free ones shows the load again`() {
+        val s = HelperStream(nvidia = null)
+        for (l in lines("derived-no-counters.jsonl")) s.accept(l)
+        val snap = s.accept(lines("recorded-host-laptop.jsonl")[1])!!
+        assertEquals("iGPU 1% · dGPU 0%", GpuStatusText.label(snap))
     }
 
     @Test

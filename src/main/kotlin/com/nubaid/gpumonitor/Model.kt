@@ -27,6 +27,12 @@ data class GpuAdapter(
      * nvidia-smi paused so it can sleep). Null when sensors are read or do not apply.
      */
     val sensors: String? = null,
+    /**
+     * True when nothing measured this GPU's load: the helper's GPU counter
+     * query could not be opened and nvidia-smi does not read the GPU. [util]
+     * is 0 then and is not shown.
+     */
+    val noLoad: Boolean = false,
 ) {
     companion object {
         const val SENSORS_ASLEEP = "asleep"

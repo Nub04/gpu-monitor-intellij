@@ -198,8 +198,9 @@ internal object NvidiaMerge {
     /**
      * Rows are matched by the same name first, then by one name containing
      * the other, then in order. Load is the busier of the two figures (the
-     * counters and nvidia-smi sample different windows); memory is taken from
-     * nvidia-smi when it has it.
+     * counters and nvidia-smi sample different windows), or nvidia-smi's
+     * alone when the counters gave none; memory is taken from nvidia-smi
+     * when it has it.
      */
     fun merge(adapters: List<GpuAdapter>, rows: List<GpuAdapter>): List<GpuAdapter> {
         if (rows.isEmpty()) return adapters
@@ -223,7 +224,8 @@ internal object NvidiaMerge {
         return adapters.mapIndexed { i, a ->
             val r = match[i] ?: return@mapIndexed a
             a.copy(
-                util = maxOf(a.util, r.util),
+                util = if (a.noLoad) r.util else maxOf(a.util, r.util),
+                noLoad = false,
                 memUtil = r.memUtil, tempC = r.tempC, powerW = r.powerW, powerLimitW = r.powerLimitW,
                 coreClockMHz = r.coreClockMHz, memClockMHz = r.memClockMHz, fanPct = r.fanPct,
                 memUsedMB = r.memUsedMB ?: a.memUsedMB,

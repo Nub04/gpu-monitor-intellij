@@ -11,6 +11,7 @@ internal object GpuStatusText {
     const val READ_ERROR_DETAIL = "The collector could not read the list of display adapters."
     const val ASLEEP_DETAIL = "Asleep: sensors are not read, so the GPU is not woken."
     const val PAUSED_DETAIL = "Idle: sensors are paused so the GPU can sleep."
+    const val NO_LOAD_DETAIL = "Load not available: the GPU performance counters could not be read."
     const val NO_GPU_DETAIL =
         "No GPU found. Software and virtual display adapters (Basic Display, Remote Display, Hyper-V Video) are not listed."
 
@@ -40,6 +41,9 @@ internal object GpuStatusText {
                 append(shortLabel(a)).append(' ')
                 if (a.sensors == GpuAdapter.SENSORS_ASLEEP) {
                     append("asleep")
+                } else if (a.noLoad) {
+                    append("n/a")
+                    a.tempC?.let { append(' ').append(it.toInt()).append('°') }
                 } else {
                     append(a.util.toInt()).append('%')
                     a.tempC?.let { append(' ').append(it.toInt()).append('°') }
@@ -77,7 +81,11 @@ internal object GpuStatusText {
             // as HTML, and adapter names are external input.
             append("<b>").append(safeText(a.name)).append("</b> (")
                 .append(if (a.integrated) "integrated" else "discrete").append(")<br>")
-            append("Utilization: ").append(a.util).append("%<br>")
+            if (a.noLoad) {
+                append("Utilization: not available (the GPU performance counters could not be read)<br>")
+            } else {
+                append("Utilization: ").append(a.util).append("%<br>")
+            }
             sensorNote(a)?.let { append(it).append("<br>") }
             a.memUsedMB?.let {
                 append("VRAM: ").append(it.toInt()).append(" MB")

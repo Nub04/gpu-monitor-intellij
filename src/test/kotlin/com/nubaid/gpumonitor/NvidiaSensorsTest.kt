@@ -399,4 +399,13 @@ class NvidiaSensorsTest {
         assertEquals(igpu, out[1])
         assertEquals(40.0, out[2].tempC!!, 0.0)
     }
+
+    @Test
+    fun `nvidia-smi's load is shown for a GPU whose counters could not be read`() {
+        val out = NvidiaMerge.merge(listOf(dgpu.copy(util = 0.0, noLoad = true), igpu.copy(util = 0.0, noLoad = true)), listOf(row))
+        assertEquals(7.0, out[0].util, 0.0)
+        assertFalse(out[0].noLoad)
+        assertTrue(out[1].noLoad)
+        assertEquals("dGPU 7% 52° · iGPU n/a", GpuStatusText.label(GpuSnapshot(platform = "windows", adapters = out)))
+    }
 }

@@ -129,9 +129,10 @@ class GpuCard : JPanel() {
 
     fun update(a: GpuAdapter) {
         nameLabel.text = "${safeText(a.name)}  [${if (a.integrated) "integrated" else "discrete"} · ${safeText(a.vendor)}]"
-        bigUtil.text = "${a.util.toInt()}%"
-        spark.push(a.util)
-        utilBar.value = a.util.toInt()
+        // No figure when nothing measured the load; the sparkline gets none either.
+        bigUtil.text = if (a.noLoad) "n/a" else "${a.util.toInt()}%"
+        if (!a.noLoad) spark.push(a.util)
+        utilBar.value = if (a.noLoad) 0 else a.util.toInt()
 
         val used = a.memUsedMB
         val total = a.memTotalMB
@@ -158,6 +159,7 @@ class GpuCard : JPanel() {
             a.fanPct?.let { append("Fan <b>${it.toInt()}%</b> &nbsp; ") }
             a.memUtil?.let { append("Mem bus <b>${it.toInt()}%</b>") }
             GpuStatusText.sensorNote(a)?.let { append(it) }
+            if (a.noLoad) append(GpuStatusText.NO_LOAD_DETAIL)
         }
         chips.text = "<html>$chipBody</html>"
         chips.isVisible = chipBody.isNotEmpty()

@@ -45,12 +45,14 @@ internal object ChildEnvironment {
  *   without the variables [ChildEnvironment] removes. Process detail is then
  *   switched over stdin (`processes 0|1`) without a restart, and the helper
  *   exits when stdin closes, which is how it is stopped.
- * - It counts as working from its first snapshot with counter data, which
- *   comes after its counter-free first one ([HelperStream.working]). Until
- *   then [HelperWatchdog] limits apply: [firstLineTimeoutMs] for the first
- *   line, then [readingLimitMs] more for the counter reading. Later lines
- *   without counter data, which gpumon sends when its GPU counter query could
- *   not be opened, do not count and do not move the limit.
+ * - It counts as working from its second snapshot, the line after its
+ *   counter-free first one ([HelperStream.working]). Until then
+ *   [HelperWatchdog] limits apply: [firstLineTimeoutMs] for the first line,
+ *   then [readingLimitMs] more for the second. When gpumon's GPU counter
+ *   query could not be opened, the second line and every later one has no
+ *   counter data either; the helper is kept then, the GPUs are shown with
+ *   no load, and the IDE log says so once. The PowerShell collector reads
+ *   the same counter sets, so it would exit there without a snapshot.
  * - A helper that is missing, fails its check, cannot be copied or started,
  *   or ends or stalls before it works is not used again this session
  *   ([unusable] says why); the caller runs the PowerShell collector instead,
@@ -195,12 +197,9 @@ internal class HelperCollector(
                 "GpuMonitor-gpumon",
                 onLine = { line ->
                     val before = stream.snapshots
-                    val wasWorking = stream.working
-                    val wasCounterFree = stream.counterFree
                     val snap = stream.accept(line)
                     if (before == 0 && stream.snapshots >= 1) watchdog.firstSnapshot()
-                    if (!wasCounterFree && stream.counterFree) watchdog.counterFree()
-                    if (!wasWorking && stream.working) watchdog.working()
+                    if (before < 2 && stream.working) watchdog.working()
                     if (stream.dxgiListedNothing && limit.compareAndSet(null, NO_ADAPTERS)) {
                         log("gpumon.exe $NO_ADAPTERS")
                         lpRef.get()?.kill()
