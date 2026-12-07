@@ -79,12 +79,18 @@ internal class HelperCollector(
     class Run internal constructor(
         val command: List<String>,
         private val lp: LineProcess,
+        private val stopSensors: () -> Unit,
         private val release: () -> Unit,
     ) : AutoCloseable {
         val process: Process get() = lp.process
 
-        /** Close stdin, wait up to 2 s for the helper to exit by itself, then end it. */
+        /**
+         * End nvidia-smi, then close the helper's stdin, wait up to 2 s for it
+         * to exit by itself and end it otherwise. The file stays held open
+         * until the helper has gone.
+         */
         override fun close() {
+            stopSensors()
             lp.stop()
             release()
         }
@@ -173,7 +179,7 @@ internal class HelperCollector(
             release()
             return giveUp("gpumon.exe could not be started ($e)")
         }
-        return Run(command, lp, release)
+        return Run(command, lp, { runCatching { smi?.close() } }, release)
     }
 
     /** Remove the private copy. Call after every run has been closed. */

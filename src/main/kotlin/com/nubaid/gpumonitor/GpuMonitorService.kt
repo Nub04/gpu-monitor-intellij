@@ -108,7 +108,8 @@ class GpuMonitorService : Disposable {
      * [listener] is called on a background thread and removed when [parent] is
      * disposed. [wantsProcesses] is asked before every sample whether this
      * consumer needs the per-process table right now; on Linux the extra
-     * `nvidia-smi --query-compute-apps` spawn is skipped while nobody does.
+     * `nvidia-smi --query-compute-apps` spawn is skipped while nobody does,
+     * and on Windows the helper's process detail is switched off.
      */
     fun addListener(parent: Disposable, wantsProcesses: () -> Boolean = { false }, listener: (GpuSnapshot) -> Unit) {
         val l = SnapshotHub.Listener(wantsProcesses, listener)
