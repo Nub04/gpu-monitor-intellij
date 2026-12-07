@@ -1,0 +1,178 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'build/**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+
+jobs:
+  # gpumon.exe, built from collector/ as a Native AOT program for each
+  # Windows CPU type, smoke-tested on that CPU and uploaded.
+  helper:
+    name: Helper (${{ matrix.rid }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: windows-11-arm
+            rid: win-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.100
+      - name: Build gpumon.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Built from a copy, so the checkout stays clean, with the SDK pinned
+          # by global.json (the runner image has other SDKs installed too).
+          $src = Join-Path $env:RUNNER_TEMP 'gpumon-src'
+          $out = Join-Path $env:RUNNER_TEMP 'gpumon-out'
+          New-Item -ItemType Directory -Force $src | Out-Null
+          Copy-Item collector/gpumon.cs, collector/gpumon.csproj $src
+          Set-Content -Path (Join-Path $src 'global.json') -Value '{ "sdk": { "version": "11.0.100", "rollForward": "disable" } }'
+          Push-Location $src
+          dotnet --version
+          dotnet publish gpumon.csproj -c Release -r ${{ matrix.rid }} -p:PublishAot=true -o $out --nologo
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
+          Pop-Location
+          Get-FileHash (Join-Path $out 'gpumon.exe') -Algorithm SHA256 | Format-List
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'gpumon-out'
+          $files = @(Get-ChildItem -Force $out | ForEach-Object Name)
+          if ($files.Count -ne 1 -or $files[0] -ne 'gpumon.exe') { throw "the output folder holds: $($files -join ', ')" }
+          $psi = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $out 'gpumon.exe'), '--interval 1000 --rows 5 --processes')
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.WorkingDirectory = $out
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $err = $p.StandardError.ReadToEndAsync()
+          $first = $p.StandardOutput.ReadLineAsync()
+          if (-not $first.Wait(15000)) { $p.Kill(); throw 'no line within 15 s' }
+          $line = $first.Result
+          if ($null -eq $line) { throw "exited without a line (exit code $($p.ExitCode)): $($err.Result)" }
+          $obj = $line | ConvertFrom-Json
+          if (-not ($obj.PSObject.Properties.Name -contains 'adapters')) { throw "not a snapshot: $line" }
+          Write-Output "first line: $line"
+          # Read on, so a full pipe never blocks the helper while it exits.
+          $rest = $p.StandardOutput.ReadToEndAsync()
+          $p.StandardInput.Close()
+          if (-not $p.WaitForExit(2000)) { $p.Kill(); throw 'still running 2 s after stdin closed' }
+          if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
+          Write-Output 'exited with code 0 after stdin closed'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gpumon-${{ matrix.rid }}
+          path: ${{ runner.temp }}/gpumon-out/gpumon.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  # The Gradle tests. On Windows the helper built above is bundled, and
+  # RealHelperTest must start it through the plugin's own launch code.
+  test:
+    name: Test (${{ matrix.os }})
+    needs: helper
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: macos-latest
+          - os: windows-latest
+            rid: win-x64
+          - os: windows-11-arm
+            rid: win-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Get the helper for this runner
+        if: matrix.rid
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gpumon-${{ matrix.rid }}
+          path: helpers/${{ matrix.rid }}
+      - name: Run the tests
+        shell: bash
+        env:
+          GPUMON_REQUIRE_HELPER_TEST: ${{ matrix.rid && '1' || '' }}
+        run: ./gradlew test --console=plain
+
+  # The plugin zip with both helpers, checked and uploaded with SHA256SUMS.
+  package:
+    name: Package
+    needs: [helper, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gpumon-win-x64
+          path: helpers/win-x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gpumon-win-arm64
+          path: helpers/win-arm64
+      - name: Build the plugin
+        run: ./gradlew buildPlugin --console=plain
+      - name: Check the zip
+        run: bash tools/check-plugin-zip.sh build/distributions helpers
+      - name: Write SHA256SUMS
+        working-directory: build/distributions
+        run: |
+          sha256sum -- *.zip > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gpu-monitor-plugin
+          path: |
+            build/distributions/*.zip
+            build/distributions/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
