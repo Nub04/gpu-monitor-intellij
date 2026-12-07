@@ -41,11 +41,12 @@ class HelperCollectorTest {
         val m = marks.absolutePath
         val body = when (then) {
             // Reads commands until end of input, as gpumon does, then exits 0.
+            // A plain blocking read: macOS's bash 3.2 returns 1, not more than
+            // 128, when `read -t` times out, which looked like end of input.
             "loop" -> """
-                while true; do
-                  if read -r -t 1 cmd; then echo "${'$'}cmd" >> '$m/stdin'
-                  elif [ ${'$'}? -le 128 ]; then echo eof > '$m/eof'; exit 0; fi
-                done
+                while read -r cmd; do echo "${'$'}cmd" >> '$m/stdin'; done
+                echo eof > '$m/eof'
+                exit 0
             """.trimIndent()
             else -> then
         }
@@ -246,12 +247,13 @@ class HelperCollectorTest {
 
     @Test
     fun `a helper that prints its first counter reading is not ended by the limits`() {
-        val c = collector(bundle(fake()), firstLineTimeoutMs = 300, readingLimitMs = 300)
+        val c = collector(bundle(fake()), firstLineTimeoutMs = 1000, readingLimitMs = 1000)
         val s = Sink()
         val run = c.start(s)!!
         try {
             assertTrue(s.waitFor(1))
-            Thread.sleep(1200)
+            // Past both limits (2 s from the start).
+            Thread.sleep(2500)
             assertTrue(run.process.isAlive)
             assertNull(c.unusable)
         } finally {
@@ -375,6 +377,45 @@ class HelperCollectorTest {
         assertEquals(n, logged.size)
     }
 
+    private val dxgiFailed = javaClass.getResourceAsStream("/gpumon/derived-dxgi-failed.jsonl")!!.bufferedReader().readLines().filter { it.isNotBlank() }
+
+    @Test
+    fun `a helper whose DXGI lists no adapter is ended and marked unusable, though it already works`() {
+        // The fake keeps running after its lines, so the collector has to end it.
+        val c = collector(bundle(fake(out = dxgiFailed)))
+        val s = Sink()
+        val run = c.start(s)!!
+        assertTrue(s.noSnapshot.await(8, TimeUnit.SECONDS))
+        assertTrue(waitUntil { !run.process.isAlive })
+        assertEquals(0, s.exitedCalls.get())
+        assertEquals(emptyList<GpuSnapshot>(), s.snaps.toList())
+        assertEquals(
+            "gpumon.exe found no display adapter through DXGI and was ended; the PowerShell collector can still read them from WMI",
+            c.unusable,
+        )
+        assertNull(c.start(Sink()))
+        c.dispose()
+    }
+
+    @Test
+    fun `when DXGI lists no adapter PowerShell starts once in the same launch and the helper is not tried again`() {
+        val ps = FakePowerShell()
+        val shown: MutableList<GpuSnapshot> = Collections.synchronizedList(mutableListOf())
+        val w = WindowsCollector(collector(bundle(fake(out = dxgiFailed))), ps::launch) { logged += it }
+        val exits = AtomicInteger()
+        val h = w.launch({ shown += it }, { false }, { exits.incrementAndGet() })!!
+        assertTrue(waitUntil { ps.starts.get() == 1 })
+        Thread.sleep(300)
+        assertEquals(1, ps.starts.get())
+        assertEquals(0, exits.get())
+        assertEquals("nothing from the helper is shown", emptyList<GpuSnapshot>(), shown.toList())
+        assertTrue(logged.toString(), logged.any { it.contains("PowerShell") && it.contains("found no display adapter through DXGI") })
+        h.close()
+        w.launch({}, { false }, {})!!.close()
+        assertEquals(2, ps.starts.get())
+        w.dispose()
+    }
+
     @Test
     fun `disposing during a start launches no PowerShell and leaves no copy behind`() {
         val inOpen = CountDownLatch(1)
@@ -396,6 +437,7 @@ class HelperCollectorTest {
         go.countDown()
         t.join(10_000)
         assertNull(h)
+        assertFalse("no fallback is logged", logged.any { it.contains("PowerShell") })
         assertEquals(0, ps.starts.get())
         assertFalse("not started", File(marks, "args").exists())
         assertEquals(emptySet<String>(), helperFolders() - before)

@@ -4,8 +4,9 @@ import java.io.File
 
 /**
  * The cases on which the helper path and the PowerShell path must give the
- * same model: every adapter fixture in src/test/resources/adapters, and one
- * where neither DXGI nor WMI lists anything ("could not read adapters").
+ * same model: every adapter fixture in src/test/resources/adapters, and
+ * three where DXGI lists nothing (with and without WMI, with and without
+ * GPU counters).
  *
  * For each case src/test/resources/parity holds
  * - `<case>.gpumon.jsonl`: what gpumon.exe prints for it ([GpumonSim]);
@@ -19,8 +20,14 @@ internal object Parity {
     val cases: List<Case> by lazy {
         val dir = File("src/test/resources/adapters")
         val fixtures = (dir.listFiles { f -> f.name.endsWith(".json") } ?: emptyArray()).map { it.name }.sorted()
-        fixtures.map { Case(it.removeSuffix(".json"), it) } +
-            Case("recorded-sandbox-gpupv+no-dxgi-no-wmi", "recorded-sandbox-gpupv.json", noDxgi = true, noWmi = true)
+        fixtures.map { Case(it.removeSuffix(".json"), it) } + listOf(
+            // DXGI lists nothing; WMI still lists the GPU-PV adapters.
+            Case("recorded-sandbox-gpupv+no-dxgi", "recorded-sandbox-gpupv.json", noDxgi = true),
+            // Neither lists anything: "could not read adapters".
+            Case("recorded-sandbox-gpupv+no-dxgi-no-wmi", "recorded-sandbox-gpupv.json", noDxgi = true, noWmi = true),
+            // DXGI lists nothing and there are no GPU counters, so gpumon prints no diag line.
+            Case("derived-vm-gpupv-twins-copy-first-no-counters+no-dxgi", "derived-vm-gpupv-twins-copy-first-no-counters.json", noDxgi = true),
+        )
     }
 
     /**

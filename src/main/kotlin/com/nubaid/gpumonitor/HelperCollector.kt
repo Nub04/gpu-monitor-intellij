@@ -116,9 +116,11 @@ internal class HelperCollector(
 
     /**
      * Start the helper. Null, with [unusable] set, when it may not be used;
-     * start the PowerShell collector then. [noSnapshot] is called instead of
-     * [exited] when the helper ends before its first snapshot, after
-     * [unusable] is set.
+     * start the PowerShell collector then. Null with [unusable] unset after
+     * [dispose]: start nothing. [noSnapshot] is called instead of [exited],
+     * after [unusable] is set, when the helper ends before its first counter
+     * reading, or when the plugin ended it: at a start-up limit, or because
+     * DXGI listed no adapter ([HelperStream.dxgiListedNothing]).
      */
     fun start(
         publish: (GpuSnapshot) -> Unit,
@@ -192,6 +194,10 @@ internal class HelperCollector(
                     val snap = stream.accept(line)
                     if (before == 0 && stream.snapshots >= 1) watchdog.firstSnapshot()
                     if (before < 2 && stream.working) watchdog.working()
+                    if (stream.dxgiListedNothing && limit.compareAndSet(null, NO_ADAPTERS)) {
+                        log("gpumon.exe $NO_ADAPTERS")
+                        lpRef.get()?.kill()
+                    }
                     val want = runCatching { wantsProcesses() }.getOrDefault(false)
                     if (want != sentProcesses) {
                         sentProcesses = want
@@ -202,7 +208,9 @@ internal class HelperCollector(
                 onExit = { lived ->
                     watchdog.ended()
                     release()
-                    if (stream.working) {
+                    // Ended by the plugin (a limit, or no adapters): PowerShell
+                    // takes over, also when the helper already counted as working.
+                    if (stream.working && limit.get() == null) {
                         exited(lived)
                     } else {
                         val code = runCatching { lpRef.get()?.process?.exitValue() }.getOrNull()
@@ -221,7 +229,7 @@ internal class HelperCollector(
         }
         lpRef.set(lp)
         outbox.attach(lp::send)
-        // A limit reached while the constructor ran found no process to end.
+        // A limit reached, or no adapters found, while the constructor ran found no process to end.
         if (limit.get() != null) lp.kill()
         return Run(command, lp, { watchdog.ended(); runCatching { smi?.close() } }, release)
     }
@@ -236,6 +244,9 @@ internal class HelperCollector(
 
     companion object {
         const val PREFIX = "gpu-monitor-helper-"
+
+        private const val NO_ADAPTERS =
+            "found no display adapter through DXGI and was ended; the PowerShell collector can still read them from WMI"
 
         /** How long after its first line the helper may take to send a counter reading: 30 s, or two intervals if longer. */
         fun readingLimitMs(intervalMs: Long): Long = maxOf(30_000L, 2 * intervalMs)
@@ -275,8 +286,9 @@ internal class Outbox {
 
 /**
  * The Windows collector for one launch: the helper, or the PowerShell
- * collector when the helper may not be used. When the helper exits before
- * its first snapshot, PowerShell is started in the same launch, so the
+ * collector when the helper may not be used. When the helper ends before its
+ * first counter reading, or the plugin ends it (a start-up limit, or DXGI
+ * listed no adapter), PowerShell is started in the same launch, so the
  * supervisor sees no failure and there is no restart loop. Logs which
  * collector runs and why whenever that changes. Platform-free.
  */
@@ -325,7 +337,7 @@ internal class WindowsCollector(
                     null
                 }
             }
-        }) ?: return startPowerShell(publish, exited)
+        }) ?: return if (helper.unusable == null) null else startPowerShell(publish, exited) // unset: disposed
         // Logged only if the helper is still the collector of this launch, and
         // under the switch's lock, so a fallback is always logged after it.
         switch.first(run) { choose(helper.description) }

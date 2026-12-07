@@ -1,0 +1,3 @@
+state: listed
+null | NVIDIA GeForce RTX 3090 | nvidia | discrete | total - | used - | shared -
+null | NVIDIA GeForce RTX 3090 | nvidia | discrete | total - | used - | shared -

@@ -109,11 +109,21 @@ class HelperStreamTest {
     }
 
     @Test
-    fun `DXGI listing nothing at all is reported as could not read adapters`() {
-        val out = play("derived-dxgi-failed.jsonl").second
-        // On every snapshot, the first included: it is held until the diag line says why it is empty.
-        assertEquals(2, out.size)
-        for (snap in out) assertEquals(GpuStatusText.READ_ERROR_LABEL, GpuStatusText.label(snap))
+    fun `DXGI listing nothing at all hands over to PowerShell, and nothing is shown`() {
+        // The diag line lists no adapter, hidden ones included: DXGI failed.
+        // The helper cannot list a GPU then, while PowerShell can still read
+        // WMI, so the stream asks for it and publishes nothing, also not the
+        // empty snapshot held before the diag line.
+        val (s, out) = play("derived-dxgi-failed.jsonl")
+        assertTrue(s.dxgiListedNothing)
+        assertEquals(emptyList<GpuSnapshot>(), out)
+    }
+
+    @Test
+    fun `a diag line that lists adapters, hidden ones included, does not hand over`() {
+        assertFalse(play("recorded-host-laptop.jsonl").first.dxgiListedNothing)
+        // No diag line at all (no counter names a LUID): no hand-over either.
+        assertFalse(play("derived-runner-no-gpu.jsonl").first.dxgiListedNothing)
     }
 
     @Test

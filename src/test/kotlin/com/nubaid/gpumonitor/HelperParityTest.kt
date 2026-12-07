@@ -1,6 +1,7 @@
 package com.nubaid.gpumonitor
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,6 +33,20 @@ class HelperParityTest {
             "the three iGPU rows look the same to gpumon; the PowerShell path takes the one the kernel calls Render, the helper path the first",
         "derived-vm-gpupv-twins-copy-first-no-counters" to
             "three identical rows and no counters; the PowerShell path lists as many as WMI has devices (2), the helper path one",
+        "derived-vm-gpupv-twins-copy-first-no-counters+no-dxgi" to
+            "DXGI lists nothing and no counter names a LUID, so gpumon prints no diag line and the helper path cannot tell " +
+                "a failed DXGI from a machine without GPUs; the PowerShell path lists the WMI devices",
+    )
+
+    /**
+     * Cases where DXGI lists no adapter and gpumon's diag line says so. The
+     * plugin then ends the helper and runs the PowerShell collector in the
+     * same launch, so the model shown is the PowerShell path's own; the
+     * helper path must show nothing before that.
+     */
+    private val fallsBack = setOf(
+        "recorded-sandbox-gpupv+no-dxgi",
+        "recorded-sandbox-gpupv+no-dxgi-no-wmi",
     )
 
     private fun fixture(c: Parity.Case) = File("src/test/resources/adapters/${c.fixture}").readText()
@@ -47,9 +62,9 @@ class HelperParityTest {
         }
     }
 
-    private fun helperSnapshots(c: Parity.Case): List<GpuSnapshot> {
+    private fun helperRun(c: Parity.Case): Pair<HelperStream, List<GpuSnapshot>> {
         val stream = HelperStream(nvidia = null)
-        return Parity.file(c, "gpumon.jsonl").readLines().filter { it.isNotBlank() }.mapNotNull { stream.accept(it) }
+        return stream to Parity.file(c, "gpumon.jsonl").readLines().filter { it.isNotBlank() }.mapNotNull { stream.accept(it) }
     }
 
     @Test
@@ -58,7 +73,13 @@ class HelperParityTest {
         for (c in Parity.cases) {
             val model = Parity.file(c, "model.txt")
             assertTrue("missing: $model (written by CollectorWindowsTest with GPUMON_WRITE_PARITY=1)", model.isFile)
-            val snaps = helperSnapshots(c)
+            val (stream, snaps) = helperRun(c)
+            if (c.name in fallsBack) {
+                assertTrue("${c.name}: the helper path should hand over to PowerShell", stream.dxgiListedNothing)
+                assertTrue("${c.name}: the helper path showed something before handing over", snaps.isEmpty())
+                continue
+            }
+            assertFalse("${c.name}: the helper path hands over to PowerShell; add it to fallsBack", stream.dxgiListedNothing)
             assertTrue("${c.name}: the helper path published nothing", snaps.isNotEmpty())
             val reason = knownDifferences[c.name]
             val expected = if (reason == null) model.readText().trim() else Parity.file(c, "helper-model.txt").readText().trim()
@@ -72,8 +93,8 @@ class HelperParityTest {
     }
 
     @Test
-    fun `every known difference names a case that exists`() {
+    fun `every known difference and hand-over names a case that exists`() {
         val names = Parity.cases.map { it.name }.toSet()
-        for (k in knownDifferences.keys) assertTrue(k, k in names)
+        for (k in knownDifferences.keys + fallsBack) assertTrue(k, k in names)
     }
 }

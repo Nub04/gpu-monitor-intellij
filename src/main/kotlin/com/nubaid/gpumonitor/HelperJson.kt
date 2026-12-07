@@ -171,6 +171,19 @@ internal class HelperStream(
 
     /** How many adapters DXGI listed, hidden ones included, from the latest diag line; null before the first. */
     private var dxgiCount: Int? = null
+
+    /**
+     * True once a diag line says DXGI listed no adapter at all, hidden ones
+     * included. Windows always lists its Basic Render adapter, so this means
+     * DXGI failed; the helper cannot list any GPU, while the PowerShell
+     * collector can still read them from WMI. [HelperCollector] ends the
+     * helper then, and nothing is published from this point on. gpumon keeps
+     * its first adapter list when a later reading of it comes back empty, so
+     * this can only follow its start.
+     */
+    @Volatile
+    var dxgiListedNothing = false
+        private set
     private var held: HelperJson.Reading? = null
     private var holdTried = false
     private var diagLogged = false
@@ -178,19 +191,26 @@ internal class HelperStream(
     /**
      * The snapshot to publish for [line], or null.
      *
-     * An empty adapter list means "none found" or "could not read adapters"
-     * depending on whether DXGI listed anything, which only the diag line
-     * says, and gpumon prints it after the first snapshot with counters. An
-     * empty snapshot that comes before any diag line is therefore held until
-     * the next line: published with the diag's answer, or dropped for the
-     * next snapshot. Only the first is held: without a GPU counter that names
-     * a LUID gpumon prints no diag line, and an empty list then counts as
-     * "none found".
+     * An empty adapter list means "none found", or that DXGI listed nothing
+     * ([dxgiListedNothing]), which only the diag line says, and gpumon prints
+     * it after the first snapshot with counters. An empty snapshot that comes
+     * before any diag line is therefore held until the next line: published
+     * as "none found" after a diag line that lists adapters, dropped when DXGI
+     * listed nothing, or dropped for the next snapshot. Only the first is
+     * held: without a GPU counter that names a LUID gpumon prints no diag
+     * line, and an empty list then counts as "none found".
      */
     fun accept(line: String): GpuSnapshot? {
+        if (dxgiListedNothing) return null
         when (val l = HelperJson.parseLine(line)) {
             is HelperJson.Diag -> {
                 if (l.dxgiCount >= 0) dxgiCount = l.dxgiCount
+                if (l.dxgiCount == 0) {
+                    dxgiListedNothing = true
+                    held = null
+                    log("gpumon: DXGI listed no adapter: ${oneLine(l.text)}")
+                    return null
+                }
                 if (!diagLogged) {
                     diagLogged = true
                     log("gpumon adapter mapping: ${oneLine(l.text)}")
