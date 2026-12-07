@@ -215,6 +215,18 @@ class NvidiaSensorsTest {
     }
 
     @Test
+    fun `at the worst moment the GPU sleeps 316, 356 and 416 s after the other program left, for sleep delays of 10, 30 and 60 s`() {
+        // The same sweep, pinned to the figures the README, the changelog and
+        // NvidiaGate's comment give: 306, 326 and 356 s later than the GPU
+        // would have slept without the plugin.
+        val worst = listOf(10L, 30L, 60L).associateWith { delay ->
+            (0L until 1200L step 2L).maxOf { untilAsleep(it * s, delay * s) } / s
+        }
+        assertEquals(mapOf(10L to 316L, 30L to 356L, 60L to 416L), worst)
+        assertEquals(mapOf(10L to 306L, 30L to 326L, 60L to 356L), worst.mapValues { (delay, asleep) -> asleep - delay })
+    }
+
+    @Test
     fun `repeated visits of another program over 8 hours each cost at most 5 minutes plus the sleep delay of plugin-caused awake time`() {
         // Present for 20 minutes, away for 25, for 8 hours.
         val caused = simulate(hours = 8, other = { it % (45 * 60 * s) < 20 * 60 * s })
