@@ -1,0 +1,163 @@
+package com.nubaid.gpumonitor
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * gpumon.exe's output lines, recorded and derived (see
+ * src/test/resources/gpumon/README.md), mapped to the plugin's model. What
+ * the widget and dashboard show must match what the PowerShell collector
+ * gives for the same machines (CollectorWindowsTest).
+ */
+class HelperStreamTest {
+
+    private val arc = "Intel(R) Arc(TM) Graphics"
+    private val rtx = "NVIDIA GeForce RTX Laptop GPU"
+
+    private fun lines(name: String): List<String> =
+        javaClass.getResourceAsStream("/gpumon/$name")!!.bufferedReader().readLines().filter { it.isNotBlank() }
+
+    private fun play(name: String): Pair<HelperStream, List<GpuSnapshot>> {
+        val s = HelperStream(nvidia = null)
+        return s to lines(name).mapNotNull { s.accept(it) }
+    }
+
+    @Test
+    fun `the counter-free first line is not shown, every later snapshot is`() {
+        val (s, out) = play("recorded-host-laptop.jsonl")
+        // Eight lines: the counter-free one, six snapshots and one diag line.
+        assertEquals(6, out.size)
+        assertTrue(s.sawSnapshot)
+    }
+
+    @Test
+    fun `the laptop lists its iGPU and dGPU but not the USB display copy`() {
+        for (snap in play("recorded-host-laptop.jsonl").second) {
+            assertEquals(listOf(arc, rtx), snap.adapters.map { it.name })
+            assertEquals(listOf("0_111d2", "0_116e4"), snap.adapters.map { it.luid })
+            assertEquals(listOf(true, false), snap.adapters.map { it.integrated })
+            assertEquals(listOf(0, 1), snap.adapters.map { it.id })
+            assertEquals("windows", snap.platform)
+            assertNull(snap.error)
+        }
+    }
+
+    @Test
+    fun `the first line alone is mapped the same way`() {
+        // Before its counters are open gpumon still lists the copy.
+        val first = lines("recorded-host-laptop.jsonl").first()
+        val r = HelperJson.parseLine(first) as HelperJson.Reading
+        assertFalse(r.counters)
+        assertEquals(3, r.adapters.size)
+        val snap = HelperJson.toSnapshot(r, dxgiListedNothing = false)
+        assertEquals(listOf("0_111d2", "0_116e4"), snap.adapters.map { it.luid })
+    }
+
+    @Test
+    fun `readings map to the model the widget and dashboard use`() {
+        val snap = play("recorded-host-laptop.jsonl").second.first()
+        val (igpu, dgpu) = snap.adapters
+        assertEquals(1.7, igpu.util, 0.0)
+        assertEquals(0.1, dgpu.util, 0.0)
+        // Lower case, as the PowerShell collector names them.
+        assertEquals(mapOf("3d" to 1.7), igpu.engines)
+        assertEquals(0.0, igpu.memUsedMB!!, 0.0)
+        assertEquals(1443.0, igpu.memSharedMB!!, 0.0)
+        assertNull(igpu.memTotalMB)
+        assertEquals(307.0, dgpu.memUsedMB!!, 0.0)
+        assertEquals(8192.0, dgpu.memTotalMB!!, 0.0)
+        assertEquals("intel", igpu.vendor)
+        assertEquals("nvidia", dgpu.vendor)
+        assertEquals("gpumon", dgpu.source)
+        assertNull(dgpu.tempC)
+        assertEquals(12, snap.processes.size)
+        assertEquals("app1", snap.processes[0].name)
+        assertEquals(4100, snap.processes[0].pid)
+        assertEquals(0.5, snap.processes[0].util, 0.0)
+        assertEquals(569.0, snap.processes[1].memMB, 0.0)
+        assertEquals("iGPU 1% · dGPU 0%", GpuStatusText.label(snap))
+    }
+
+    @Test
+    fun `in Windows Sandbox the iGPU is listed once, with the LUID the PowerShell collector gives it`() {
+        val out = play("derived-sandbox-gpupv.jsonl").second
+        assertEquals(3, out.size)
+        for (snap in out) {
+            assertEquals(listOf(arc, rtx), snap.adapters.map { it.name })
+            assertEquals(listOf("0_2b384", "0_2f9b1"), snap.adapters.map { it.luid })
+            assertEquals(listOf(true, false), snap.adapters.map { it.integrated })
+        }
+    }
+
+    @Test
+    fun `without GPU counters the copy is still listed once`() {
+        val out = play("derived-no-counters.jsonl").second
+        // Every line is counter-free; only the first is held back.
+        assertEquals(2, out.size)
+        for (snap in out) assertEquals(listOf("0_111d2", "0_116e4"), snap.adapters.map { it.luid })
+    }
+
+    @Test
+    fun `a machine without a GPU says none found`() {
+        val (s, out) = play("derived-runner-no-gpu.jsonl")
+        assertTrue(s.sawSnapshot)
+        assertEquals(GpuStatusText.NO_GPU_LABEL, GpuStatusText.label(out.last()))
+    }
+
+    @Test
+    fun `DXGI listing nothing at all is reported as could not read adapters`() {
+        val out = play("derived-dxgi-failed.jsonl").second
+        assertEquals(GpuStatusText.READ_ERROR_LABEL, GpuStatusText.label(out.last()))
+    }
+
+    @Test
+    fun `the first line with an adapter list counts as the first snapshot, even an empty one`() {
+        val s = HelperStream(nvidia = null)
+        assertNull(s.accept(lines("derived-runner-no-gpu.jsonl").first()))
+        assertTrue(s.sawSnapshot)
+    }
+
+    @Test
+    fun `lines that are not snapshots are ignored`() {
+        val s = HelperStream(nvidia = null)
+        for (l in listOf("", "garbage", "[1,2]", """{"killed":5,"error":null}""", """{"adapters":{"id":0}}""")) {
+            assertNull(l, s.accept(l))
+        }
+        assertFalse(s.sawSnapshot)
+    }
+
+    @Test
+    fun `LUIDs are written as unsigned high and low parts, as the PowerShell collector keys them`() {
+        assertEquals("0_111d2", HelperJson.luidKey("0x111d2"))
+        assertEquals("1_2", HelperJson.luidKey("0x100000002"))
+        assertEquals("ffffffff_1", HelperJson.luidKey("0xffffffff00000001"))
+        assertEquals("junk", HelperJson.luidKey("junk"))
+    }
+
+    private fun line(vararg adapters: String) =
+        """{"v":2,"ts":1,"platform":"windows","source":"pdh","sampleMs":1,"procDetail":false,"onBattery":null,""" +
+            """"adapters":[${adapters.joinToString(",")}],"processes":[]}"""
+
+    private fun adapter(id: Int, name: String, integrated: Boolean, luid: String, util: String) =
+        """{"id":$id,"name":"$name","vendor":"other","integrated":$integrated,"luid":"$luid","util":$util,"engines":{},""" +
+            """"memUsedMB":null,"memSharedMB":null,"memTotalMB":null,"memSharedTotalMB":null,"power":null,"top":null}"""
+
+    @Test
+    fun `two identical discrete GPUs the counters do not know are both listed`() {
+        val r = HelperJson.parseLine(line(adapter(0, "Card", false, "0x1", "null"), adapter(1, "Card", false, "0x2", "null"))) as HelperJson.Reading
+        assertEquals(listOf("0_1", "0_2"), HelperJson.toSnapshot(r, false).adapters.map { it.luid })
+    }
+
+    @Test
+    fun `an integrated copy listed first gives way to its twin the counters know`() {
+        val r = HelperJson.parseLine(
+            line(adapter(0, "iGPU", true, "0x9", "null"), adapter(1, "iGPU", true, "0x5", "2.5"), adapter(2, "dGPU", false, "0x6", "0")),
+        ) as HelperJson.Reading
+        val snap = HelperJson.toSnapshot(r, false)
+        assertEquals(listOf("0_5", "0_6"), snap.adapters.map { it.luid })
+        assertEquals(listOf(0, 1), snap.adapters.map { it.id })
+    }
+}
