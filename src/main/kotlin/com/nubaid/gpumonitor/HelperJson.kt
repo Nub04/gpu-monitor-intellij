@@ -3,6 +3,7 @@ package com.nubaid.gpumonitor
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * gpumon.exe's output, one JSON object per line, mapped to the plugin's model.
@@ -146,6 +147,7 @@ internal object HelperJson {
             adapters = numbered,
             processes = r.processes,
             error = if (numbered.isEmpty() && dxgiListedNothing) "could not read adapters" else null,
+            noCounters = !r.counters,
         )
     }
 }
@@ -158,6 +160,8 @@ internal class HelperStream(
     private val nvidia: NvidiaSensors?,
     private val clock: () -> Long = Monotonic::millis,
     private val log: (String) -> Unit = {},
+    /** Set once the log has said that the GPU counters could not be read; shared by the helper runs of one session. */
+    private val noCountersLogged: AtomicBoolean = AtomicBoolean(false),
 ) {
     /**
      * Adapter lines so far, counted up to 2. The first is the counter-free
@@ -173,19 +177,10 @@ internal class HelperStream(
      * GPUs are doing. When the query could not be opened, every line is
      * counter-free (source "dxgi"): the helper still counts as working and is
      * kept, since it lists the GPUs and the PowerShell collector reads the
-     * same counter sets, and the GPUs are shown with no load ([counterFree]).
+     * same counter sets. Its snapshots then carry [GpuSnapshot.noCounters]
+     * and [GpuAdapter.noLoad], and the log says so once per session.
      */
     val working: Boolean get() = snapshots >= 2
-
-    /**
-     * True while the latest line after the first came without counter data:
-     * the GPU counters could not be read, so no load is shown
-     * ([GpuAdapter.noLoad]). Logged once.
-     */
-    @Volatile
-    var counterFree = false
-        private set
-    private var counterFreeLogged = false
 
     /** How many adapters DXGI listed, hidden ones included, from the latest diag line; null before the first. */
     private var dxgiCount: Int? = null
@@ -243,12 +238,11 @@ internal class HelperStream(
                 // The first line comes before the counters are open: adapters and
                 // power states only, no readings, so nothing is shown from it.
                 if (first) return null
-                counterFree = !l.counters
-                if (counterFree && !counterFreeLogged) {
-                    counterFreeLogged = true
+                if (!l.counters && noCountersLogged.compareAndSet(false, true)) {
                     log(
-                        "gpumon.exe: the GPU performance counters could not be read, so no GPU load is shown; " +
-                            "the GPUs are still listed and NVIDIA sensors still come from nvidia-smi",
+                        "gpumon.exe: the GPU performance counters could not be read, so they give no GPU load and no " +
+                            "per-process figures. The GPUs are still listed; an NVIDIA GPU's load is shown only while " +
+                            "nvidia-smi reads it. Said once per IDE session.",
                     )
                 }
                 held = null

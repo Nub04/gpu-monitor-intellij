@@ -85,6 +85,9 @@ internal class HelperCollector(
 
     private val tasks = ScheduledTasks(scheduler)
 
+    /** Whether the log has said that the GPU counters could not be read: once per session, not per helper start. */
+    private val noCountersLogged = AtomicBoolean(false)
+
     /** Why the helper is not used this session; null while it is. */
     @Volatile
     var unusable: String? = if (bundle == null) "no gpumon.exe is bundled for this CPU" else null
@@ -123,8 +126,8 @@ internal class HelperCollector(
      * Start the helper. Null, with [unusable] set, when it may not be used;
      * start the PowerShell collector then. Null with [unusable] unset after
      * [dispose]: start nothing. [noSnapshot] is called instead of [exited],
-     * after [unusable] is set, when the helper ends before its first counter
-     * reading, or when the plugin ended it: at a start-up limit, or because
+     * after [unusable] is set, when the helper ends before its second
+     * snapshot, or when the plugin ended it: at a start-up limit, or because
      * DXGI listed no adapter ([HelperStream.dxgiListedNothing]).
      */
     fun start(
@@ -171,7 +174,7 @@ internal class HelperCollector(
         // gpumon ends the nvidia-smi it is told about when its own stdin closes.
         val smi = runCatching { nvidiaSmi { pid -> outbox.send("guard $pid") } }.getOrNull()
         smiRef.set(smi)
-        val stream = HelperStream(smi?.let { NvidiaSensors(it, intervalMs, log) }, clock = clock, log = log)
+        val stream = HelperStream(smi?.let { NvidiaSensors(it, intervalMs, log) }, clock = clock, log = log, noCountersLogged = noCountersLogged)
         val watchdog = HelperWatchdog(
             firstMs = firstLineTimeoutMs,
             readingMs = readingLimitMs,
@@ -220,7 +223,7 @@ internal class HelperCollector(
                         exited(lived)
                     } else {
                         val code = runCatching { lpRef.get()?.process?.exitValue() }.getOrNull()
-                        unusable = "gpumon.exe " + (limit.get() ?: "exited before its first counter reading (exit code ${code ?: "unknown"})")
+                        unusable = "gpumon.exe " + (limit.get() ?: "exited before its second snapshot (exit code ${code ?: "unknown"})")
                         noSnapshot()
                     }
                 },
@@ -258,7 +261,7 @@ internal class HelperCollector(
         private const val NO_ADAPTERS =
             "found no display adapter through DXGI and was ended; the PowerShell collector can still read them from WMI"
 
-        /** How long after its first line the helper may take to send a counter reading: 30 s, or two intervals if longer. */
+        /** How long after its first line the helper may take to send its second: 30 s, or two intervals if longer. */
         fun readingLimitMs(intervalMs: Long): Long = maxOf(30_000L, 2 * intervalMs)
     }
 }
@@ -292,7 +295,7 @@ internal class Outbox {
 /**
  * The Windows collector for one launch: the helper, or the PowerShell
  * collector when the helper may not be used. When the helper ends before its
- * first counter reading, or the plugin ends it (a start-up limit, or DXGI
+ * second snapshot, or the plugin ends it (a start-up limit, or DXGI
  * listed no adapter), PowerShell is started in the same launch, so the
  * supervisor sees no failure and there is no restart loop. Logs which
  * collector runs and why whenever that changes. Platform-free.

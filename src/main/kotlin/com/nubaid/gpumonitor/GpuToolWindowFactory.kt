@@ -59,6 +59,13 @@ class Sparkline : JComponent() {
         minimumSize = Dimension(80, JBUI.scale(28))
     }
 
+    /** Drop the line: what comes next is not joined to what was shown before. */
+    fun clear() {
+        if (data.isEmpty()) return
+        data.clear()
+        repaint()
+    }
+
     fun push(v: Double) {
         data.addLast(v.coerceIn(0.0, 100.0))
         while (data.size > cap) data.removeFirst()
@@ -129,9 +136,11 @@ class GpuCard : JPanel() {
 
     fun update(a: GpuAdapter) {
         nameLabel.text = "${safeText(a.name)}  [${if (a.integrated) "integrated" else "discrete"} · ${safeText(a.vendor)}]"
-        // No figure when nothing measured the load; the sparkline gets none either.
+        // No figure when nothing measured the load. The bar is hidden, and the
+        // sparkline is cleared, so separate nvidia-smi reads are not joined.
         bigUtil.text = if (a.noLoad) "n/a" else "${a.util.toInt()}%"
-        if (!a.noLoad) spark.push(a.util)
+        if (a.noLoad) spark.clear() else spark.push(a.util)
+        utilBar.isVisible = !a.noLoad
         utilBar.value = if (a.noLoad) 0 else a.util.toInt()
 
         val used = a.memUsedMB
@@ -158,8 +167,10 @@ class GpuCard : JPanel() {
             a.memClockMHz?.let { append("Mem <b>${it.toInt()} MHz</b> &nbsp; ") }
             a.fanPct?.let { append("Fan <b>${it.toInt()}%</b> &nbsp; ") }
             a.memUtil?.let { append("Mem bus <b>${it.toInt()}%</b>") }
-            GpuStatusText.sensorNote(a)?.let { append(it) }
-            if (a.noLoad) append(GpuStatusText.NO_LOAD_DETAIL)
+            GpuStatusText.cardNotes(a).takeIf { it.isNotEmpty() }?.let {
+                if (isNotEmpty()) append("<br>")
+                append(it)
+            }
         }
         chips.text = "<html>$chipBody</html>"
         chips.isVisible = chipBody.isNotEmpty()
@@ -182,6 +193,9 @@ class GpuDashboardPanel : JPanel(BorderLayout()), Disposable {
         border = JBUI.Borders.empty(8)
         isVisible = false
     }
+    /** Why the process table is empty, when that is known. */
+    private val procNote = JBLabel().apply { isVisible = false }
+
     private val procModel = object : DefaultTableModel(arrayOf("PID", "Name", "GPU %", "VRAM (MB)"), 0) {
         override fun isCellEditable(row: Int, column: Int) = false
     }
@@ -200,7 +214,11 @@ class GpuDashboardPanel : JPanel(BorderLayout()), Disposable {
         val table = JBTable(procModel)
         val procPanel = JPanel(BorderLayout()).apply {
             border = JBUI.Borders.empty(0, 8, 8, 8)
-            add(JBLabel("Processes using GPU").apply { font = font.deriveFont(Font.BOLD) }, BorderLayout.NORTH)
+            add(JPanel(BorderLayout()).apply {
+                isOpaque = false
+                add(JBLabel("Processes using GPU").apply { font = font.deriveFont(Font.BOLD) }, BorderLayout.NORTH)
+                add(procNote, BorderLayout.CENTER)
+            }, BorderLayout.NORTH)
             add(JBScrollPane(table).apply { preferredSize = Dimension(400, JBUI.scale(140)) }, BorderLayout.CENTER)
         }
         val column = JPanel(BorderLayout()).apply {
@@ -252,6 +270,9 @@ class GpuDashboardPanel : JPanel(BorderLayout()), Disposable {
         }
         snap.adapters.forEachIndexed { i, a -> cards.getOrNull(i)?.update(a) }
 
+        val note = GpuStatusText.processNote(snap)
+        procNote.text = note ?: ""
+        procNote.isVisible = note != null
         procModel.rowCount = 0
         for (p in snap.processes) {
             procModel.addRow(arrayOf<Any>(p.pid, safeText(p.name), String.format("%.1f", p.util), p.memMB.toInt()))

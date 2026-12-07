@@ -408,4 +408,45 @@ class NvidiaSensorsTest {
         assertTrue(out[1].noLoad)
         assertEquals("dGPU 7% 52° · iGPU n/a", GpuStatusText.label(GpuSnapshot(platform = "windows", adapters = out)))
     }
+
+    @Test
+    fun `without GPU counters a load figure is published only while nvidia-smi reads one`() {
+        // The helper's counter-free lines: no load from the counters, so the
+        // rule sees an idle GPU. Read for 30 s, then paused; on AC, a GPU that
+        // stays awake for 5 minutes while paused is read again for 5 minutes.
+        var now = 0L
+        val smi = FakeSmi(clock = { now })
+        val n = NvidiaSensors(smi, intervalMs = 2000)
+        val nv = dgpu.copy(util = 0.0, noLoad = true, memUsedMB = null)
+        val shown = mutableListOf<Pair<Long, GpuAdapter>>()
+        while (now <= 400 * s) {
+            val a = n.apply(listOf(nv), listOf("D0"), now, onBattery = false).single()
+            shown += now to a
+            // nvidia-smi delivers its first row a sample after it starts.
+            smi.rows = if (smi.startedAt != null) listOf(row) else emptyList()
+            now += 2 * s
+        }
+        for ((t, a) in shown) {
+            val label = GpuStatusText.label(GpuSnapshot(platform = "windows", adapters = listOf(a)))
+            if (a.noLoad) {
+                assertEquals("at ${t / s} s: $a", 0.0, a.util, 0.0)
+                assertTrue("at ${t / s} s: $label", label.startsWith("dGPU n/a"))
+            } else {
+                assertEquals("at ${t / s} s", 7.0, a.util, 0.0)
+                assertEquals("at ${t / s} s", "dGPU 7% 52°", label)
+            }
+        }
+        // Read: the first sample has no row yet, then nvidia-smi's figure.
+        assertTrue(shown.first().second.noLoad)
+        assertFalse(shown.first { it.first == 10 * s }.second.noLoad)
+        // Paused after 30 s: no figure, and the note does not call the GPU idle.
+        val paused = shown.first { it.first == 60 * s }.second
+        assertTrue(paused.noLoad)
+        assertEquals(GpuAdapter.SENSORS_PAUSED, paused.sensors)
+        assertFalse(GpuStatusText.sensorNote(paused)!!.contains("Idle"))
+        // Held read after 5 minutes awake while paused: a figure again.
+        val held = shown.filter { it.first > 60 * s && !it.second.noLoad }
+        assertTrue("no held read in ${shown.size} samples", held.isNotEmpty())
+        assertTrue(held.first().first >= 330 * s)
+    }
 }

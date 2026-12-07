@@ -13,7 +13,11 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
+import java.nio.file.FileVisitResult
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.AclEntry
 import java.nio.file.attribute.AclEntryPermission
 import java.nio.file.attribute.AclEntryType
@@ -230,20 +234,92 @@ class PrivateCopyTest {
         }
     }
 
-    @Test
-    fun `the clean-up never follows a link out of the temp folder`() {
-        assumeFalse("making a link needs a privilege on Windows", System.getProperty("os.name").startsWith("Windows"))
+    private val onWindows = System.getProperty("os.name").startsWith("Windows")
+
+    /** Removes [dir] without going through any link inside it, as a test cleanup. */
+    private fun removeTree(dir: Path) {
+        if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) return
+        Files.walkFileTree(dir, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(d: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.isOther || attrs.isSymbolicLink) { Files.delete(d); return FileVisitResult.SKIP_SUBTREE }
+                return FileVisitResult.CONTINUE
+            }
+            override fun visitFile(f: Path, attrs: BasicFileAttributes): FileVisitResult { Files.delete(f); return FileVisitResult.CONTINUE }
+            override fun postVisitDirectory(d: Path, e: java.io.IOException?): FileVisitResult { Files.delete(d); return FileVisitResult.CONTINUE }
+        })
+    }
+
+    /**
+     * Links as the clean-up meets them: one named like a plugin folder at the
+     * top of the temp folder, and one inside a plugin folder, each pointing at
+     * a folder outside that holds a file. [make] makes one link.
+     */
+    private fun linksAreNotFollowed(make: (link: Path, target: Path) -> Unit) {
         val sub = Files.createTempDirectory(root, "links-")
-        val outside = leftOver(root, "outside-")
-        val link = Files.createSymbolicLink(sub.resolve("gpu-monitor-script-link"), outside)
-        val inner = leftOver(sub, "gpu-monitor-helper-")
-        Files.createSymbolicLink(inner.resolve("out"), outside)
-        CollectorScript.copy(sub, "script".toByteArray()).delete()
-        assertTrue("file behind a link", Files.exists(outside.resolve("f")))
-        assertFalse(Files.exists(inner))
-        Files.deleteIfExists(link)
-        Files.walk(sub).use { s -> s.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) } }
-        Files.walk(outside).use { s -> s.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) } }
+        val outsideTop = leftOver(root, "outside-")
+        val outsideInner = leftOver(root, "outside-")
+        try {
+            val top = sub.resolve("gpu-monitor-script-link")
+            make(top, outsideTop)
+            val inner = leftOver(sub, "gpu-monitor-helper-")
+            make(inner.resolve("out"), outsideInner)
+            CollectorScript.copy(sub, "script".toByteArray()).delete()
+            assertTrue("file behind the top-level link", Files.exists(outsideTop.resolve("f")))
+            assertTrue("file behind the link inside a plugin folder", Files.exists(outsideInner.resolve("f")))
+            assertFalse("top-level link left", Files.exists(top, LinkOption.NOFOLLOW_LINKS))
+            assertFalse("plugin folder with a link inside left", Files.exists(inner, LinkOption.NOFOLLOW_LINKS))
+        } finally {
+            removeTree(sub)
+            removeTree(outsideTop)
+            removeTree(outsideInner)
+        }
+    }
+
+    @Test
+    fun `the clean-up never follows a symbolic link out of the temp folder`() {
+        linksAreNotFollowed { link, target ->
+            try {
+                Files.createSymbolicLink(link, target)
+            } catch (e: java.nio.file.FileSystemException) {
+                assumeTrue("this system refused to make a symbolic link ($e)", false)
+            } catch (e: UnsupportedOperationException) {
+                assumeTrue("this file system has no symbolic links ($e)", false)
+            }
+        }
+    }
+
+    @Test
+    fun `on Windows the clean-up never goes through a junction`() {
+        assumeTrue("Windows only", onWindows)
+        linksAreNotFollowed { link, target ->
+            val cmd = (System.getenv("SystemRoot") ?: "C:\\Windows") + "\\System32\\cmd.exe"
+            val p = ProcessBuilder(cmd, "/c", "mklink", "/J", link.toString(), target.toString()).redirectErrorStream(true).start()
+            val out = p.inputStream.readBytes().decodeToString()
+            assertEquals("mklink /J: $out", 0, p.waitFor())
+            // What this JDK reports for a junction, printed to the test log.
+            val a = Files.readAttributes(link, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            println(
+                "[report] junction ${link.fileName}: isDirectory=${a.isDirectory} isSymbolicLink=${a.isSymbolicLink} " +
+                    "isOther=${a.isOther} isRegularFile=${a.isRegularFile}; Files.isDirectory (following)=${Files.isDirectory(link)}, " +
+                    "Files.isSymbolicLink=${Files.isSymbolicLink(link)}",
+            )
+        }
+    }
+
+    @Test
+    fun `a clean-up of the other kind while a copy is being made does not remove it`() {
+        // As when the helper's start cleans up while the script's copy is made.
+        val sub = Files.createTempDirectory(root, "race-")
+        try {
+            val c = PrivateCopy.create(sub, "gpu-monitor-script-", "gpu-collector.ps1", ByteArrayInputStream(content), sha, PrivateCopy.openOptions()) { dir ->
+                PrivateCopy.deleteStale(sub, PrivateCopy.PLUGIN_PREFIXES)
+                OwnerOnly.restrict(dir)
+            }
+            assertTrue(Files.exists(c.file))
+            c.delete()
+        } finally {
+            removeTree(sub)
+        }
     }
 
     @Test

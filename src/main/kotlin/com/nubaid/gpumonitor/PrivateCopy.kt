@@ -150,18 +150,19 @@ internal class PrivateCopy private constructor(
         ): PrivateCopy {
             BlockingCheck.check("copy")
             Files.createDirectories(root)
-            val dir = Files.createTempDirectory(root, prefix)
+            val dir = Files.createTempDirectory(root, prefix).toAbsolutePath()
+            // At once: a clean-up of the other kind may run while this one is made.
+            inUse.add(dir)
             try {
                 restrict(dir)
                 val file = dir.resolve(name)
                 writeNew(file, content)
                 // Only matters where a program needs the bit (tests on Linux and macOS).
                 if (!isWindows) file.toFile().setExecutable(true, true)
-                val copy = PrivateCopy(dir.toAbsolutePath(), file.toAbsolutePath(), sha256, options)
-                inUse.add(copy.dir)
-                return copy
-            } catch (e: Exception) {
+                return PrivateCopy(dir, file.toAbsolutePath(), sha256, options)
+            } catch (e: Throwable) {
                 deleteTree(dir)
+                inUse.remove(dir)
                 throw e
             }
         }

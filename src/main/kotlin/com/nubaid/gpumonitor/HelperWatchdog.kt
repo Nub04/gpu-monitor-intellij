@@ -8,7 +8,7 @@ package com.nubaid.gpumonitor
  * not be opened, another counter-free one); only from then on does it count
  * as working. Until then a limit is armed:
  * - from the start, [firstMs] for the first line;
- * - after it, [readingMs] more for the first counter reading, counted from
+ * - after it, [readingMs] more for the second line, counted from
  *   the start ([firstMs] + [readingMs]) but never less than [readingMs]
  *   from the first line.
  * A helper that reaches a limit is ended through [onLimit] with the reason.

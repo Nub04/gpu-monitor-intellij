@@ -54,4 +54,6 @@ data class GpuSnapshot(
     val processes: List<GpuProcessInfo> = emptyList(),
     /** Set when the source ran but could not read the adapter list, so an empty list proves nothing. */
     val error: String? = null,
+    /** The helper's GPU performance counters could not be read: no load and no per-process figures from them. */
+    val noCounters: Boolean = false,
 )

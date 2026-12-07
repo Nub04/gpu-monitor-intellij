@@ -30,8 +30,8 @@ class GpuMonitorService : Disposable {
          * The helper prints its first line, the adapter list, before it reads
          * any counter; measured at 0.2 s. One that has printed nothing by then
          * is ended and the PowerShell collector takes over for the session.
-         * Its first counter reading then has [HelperCollector.readingLimitMs]
-         * more.
+         * Its second line, the first with counter data when the counters
+         * could be opened, then has [HelperCollector.readingLimitMs] more.
          */
         const val HELPER_FIRST_LINE_TIMEOUT_MS = 30_000L
 

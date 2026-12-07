@@ -162,6 +162,8 @@ class HelperStreamTest {
             assertTrue(GpuStatusText.tooltip(snap), GpuStatusText.tooltip(snap).contains("Utilization: not available"))
         }
         assertEquals(logged.toString(), 1, logged.count { it.contains("GPU performance counters could not be read") })
+        // The process table says why it is empty.
+        for (snap in out) assertEquals(GpuStatusText.NO_PROCESSES_DETAIL, GpuStatusText.processNote(snap))
         // The helper is kept: it still lists the GPUs, and a restart would change nothing.
         assertTrue(s.working)
     }
@@ -172,6 +174,7 @@ class HelperStreamTest {
         for (l in lines("derived-no-counters.jsonl")) s.accept(l)
         val snap = s.accept(lines("recorded-host-laptop.jsonl")[1])!!
         assertEquals("iGPU 1% · dGPU 0%", GpuStatusText.label(snap))
+        assertNull(GpuStatusText.processNote(snap))
     }
 
     @Test

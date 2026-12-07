@@ -106,4 +106,25 @@ class GpuStatusTextTest {
         assertEquals(GpuStatusText.PAUSED_DETAIL, GpuStatusText.sensorNote(a))
         assertEquals(null, GpuStatusText.sensorNote(GpuAdapter()))
     }
+
+    @Test
+    fun `paused sensors on a GPU whose load is not known do not say it is idle`() {
+        // Without the GPU counters the sensor rule is fed no load, so the GPU
+        // may be working while its sensors are paused.
+        val a = GpuAdapter(name = "NVIDIA GPU", vendor = "nvidia", noLoad = true, sensors = GpuAdapter.SENSORS_PAUSED)
+        val note = GpuStatusText.sensorNote(a)!!
+        assertFalse(note, note.contains("Idle"))
+        assertTrue(note, note.contains("not known"))
+        val tip = GpuStatusText.tooltip(GpuSnapshot(platform = "windows", adapters = listOf(a)))
+        assertFalse(tip, tip.contains("Idle"))
+    }
+
+    @Test
+    fun `the dashboard card's notes are separated`() {
+        val a = GpuAdapter(name = "NVIDIA GPU", vendor = "nvidia", noLoad = true, sensors = GpuAdapter.SENSORS_PAUSED, tempC = 50.0)
+        val notes = GpuStatusText.cardNotes(a)
+        assertTrue(notes, notes.contains(GpuStatusText.sensorNote(a)!! + "<br>" + GpuStatusText.NO_LOAD_DETAIL))
+        assertEquals(GpuStatusText.NO_LOAD_DETAIL, GpuStatusText.cardNotes(a.copy(sensors = null)))
+        assertEquals("", GpuStatusText.cardNotes(a.copy(sensors = null, noLoad = false)))
+    }
 }

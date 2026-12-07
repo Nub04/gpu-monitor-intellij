@@ -220,7 +220,7 @@ class HelperCollectorTest {
         assertNotNull(c.start(s))
         assertTrue(s.noSnapshot.await(5, TimeUnit.SECONDS))
         assertEquals(0, s.exitedCalls.get())
-        assertTrue(c.unusable!!, c.unusable!!.contains("exited before its first counter reading (exit code 3)"))
+        assertTrue(c.unusable!!, c.unusable!!.contains("exited before its second snapshot (exit code 3)"))
         File(marks, "args").delete()
         assertNull(c.start(Sink()))
         Thread.sleep(200)
@@ -258,7 +258,7 @@ class HelperCollectorTest {
         assertNotNull(c.start(s))
         assertTrue(s.noSnapshot.await(5, TimeUnit.SECONDS))
         assertEquals(0, s.exitedCalls.get())
-        assertTrue(c.unusable!!, c.unusable!!.contains("exited before its first counter reading (exit code 1)"))
+        assertTrue(c.unusable!!, c.unusable!!.contains("exited before its second snapshot (exit code 1)"))
         assertNull(c.start(Sink()))
         c.dispose()
     }
@@ -310,6 +310,20 @@ class HelperCollectorTest {
             h.close()
             w.dispose()
         }
+    }
+
+    @Test
+    fun `the log says once per session that the GPU counters could not be read`() {
+        // A helper without counters that exits after its second line is
+        // restarted; the restarted one has no counters either.
+        val c = collector(bundle(fake(out = noCounters, then = "exit 1")))
+        repeat(2) {
+            val s = Sink()
+            c.start(s)!!
+            assertTrue(s.exited.await(10, TimeUnit.SECONDS))
+        }
+        assertEquals(logged.toString(), 1, logged.count { it.contains("GPU performance counters could not be read") })
+        c.dispose()
     }
 
     @Test
@@ -462,7 +476,7 @@ class HelperCollectorTest {
         assertEquals(0, exits.get())
         h.close()
         assertEquals(1, ps.closed.get())
-        assertTrue(logged.toString(), logged.any { it.contains("PowerShell") && it.contains("exited before its first counter reading") })
+        assertTrue(logged.toString(), logged.any { it.contains("PowerShell") && it.contains("exited before its second snapshot") })
         // The next launch goes straight to PowerShell and logs nothing new.
         val n = logged.size
         w.launch({}, { false }, {})!!.close()

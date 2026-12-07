@@ -81,6 +81,13 @@ tasks.test {
         exceptionFormat = TestExceptionFormat.FULL
     }
     val os = System.getProperty("os.name")
+    // Lines a test prints as "[report] ...", such as what the JDK reports for
+    // a Windows junction, go to the build log; other test output does not.
+    addTestOutputListener(object : TestOutputListener {
+        override fun onOutput(testDescriptor: TestDescriptor, outputEvent: TestOutputEvent) {
+            if (outputEvent.message.startsWith("[report] ")) print(outputEvent.message)
+        }
+    })
     addTestListener(object : TestListener {
         override fun beforeSuite(suite: TestDescriptor) {}
         override fun beforeTest(testDescriptor: TestDescriptor) {}

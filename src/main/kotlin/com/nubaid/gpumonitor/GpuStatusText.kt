@@ -12,6 +12,9 @@ internal object GpuStatusText {
     const val ASLEEP_DETAIL = "Asleep: sensors are not read, so the GPU is not woken."
     const val PAUSED_DETAIL = "Idle: sensors are paused so the GPU can sleep."
     const val NO_LOAD_DETAIL = "Load not available: the GPU performance counters could not be read."
+    const val NO_LOAD_PAUSED_DETAIL =
+        "Sensors paused: without the GPU performance counters it is not known whether the GPU is working."
+    const val NO_PROCESSES_DETAIL = "Per-process figures are not available: the GPU performance counters could not be read."
     const val NO_GPU_DETAIL =
         "No GPU found. Software and virtual display adapters (Basic Display, Remote Display, Hyper-V Video) are not listed."
 
@@ -55,9 +58,17 @@ internal object GpuStatusText {
     /** Why an NVIDIA GPU shows no sensor values, or null. */
     fun sensorNote(a: GpuAdapter): String? = when (a.sensors) {
         GpuAdapter.SENSORS_ASLEEP -> ASLEEP_DETAIL
-        GpuAdapter.SENSORS_PAUSED -> PAUSED_DETAIL
+        // The sensor rule saw no load, which without the counters says nothing.
+        GpuAdapter.SENSORS_PAUSED -> if (a.noLoad) NO_LOAD_PAUSED_DETAIL else PAUSED_DETAIL
         else -> null
     }
+
+    /** The notes under a dashboard card's sensor values, one per line, or "". */
+    fun cardNotes(a: GpuAdapter): String =
+        listOfNotNull(sensorNote(a), NO_LOAD_DETAIL.takeIf { a.noLoad }).joinToString("<br>")
+
+    /** Why the process table is empty, when that is known, or null. */
+    fun processNote(snap: GpuSnapshot): String? = NO_PROCESSES_DETAIL.takeIf { snap.noCounters }
 
     /**
      * The dashboard's engine line: the five busiest engines, or "" for none.
