@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.0
+
+- On Windows the plugin now reads the GPUs with a small bundled helper, `gpumon.exe`, instead of a long-running PowerShell process. Measured on one laptop: 3 MB working set and 0.2 s of CPU in the first minute, against 110 MB and 7 to 8 s for the PowerShell collector. The zip carries the helper for Windows x64 and Windows on Arm.
+- The PowerShell collector stays as the fallback. It runs for the rest of the session when the helper is missing, fails its check, cannot be started, or exits before its first reading. The IDE log says which collector runs and why.
+- Both collectors are copied into a new private folder under the IDE's temp folder, checked against their SHA-256 and held open before every start, and started by absolute path with their own folder as the working directory. PowerShell is started from System32 by its full path; before, `powershell.exe` was started by name, which Windows also looks up in the IDE's current folder.
+- NVIDIA sensors next to the helper come from `nvidia-smi`, under these rules:
+  - Only `nvidia-smi` at its install paths is run (`System32`, then `NVIDIA Corporation\NVSMI` under Program Files), never one found through `PATH`.
+  - It runs only on samples where the helper reports no NVIDIA GPU in a sleep state (D1 to D3). It queries every NVIDIA GPU, so one sleeping GPU is enough to hold it back.
+  - A GPU found asleep is not queried again until it does work (1 % or more).
+  - After 30 s without work the sensors pause so the GPU can go to sleep, and resume when it works again.
+  - If the GPU stays awake for 5 minutes while paused, something else keeps it awake: the sensors resume, and no pause is tried for 30 minutes.
+  - Without a power state (older Windows, some VMs) the sensors stay on, as before.
+  - While a GPU sleeps the widget shows `asleep` for it and no sensor values; while sensors are paused the tooltip and dashboard say so.
+- The PowerShell collector loads `nvml.dll` from System32 only, and only when Windows lists an NVIDIA adapter, and looks for `nvidia-smi` at its install paths only.
+- The PowerShell collector now exits as soon as the IDE does, also while a driver query is stuck during its start-up.
+- Engine names in the dashboard are escaped before they are shown.
+- The Gradle wrapper checks the SHA-256 of the Gradle distribution it downloads.
+- Licensed under the Apache License 2.0 (`LICENSE`, also in the plugin jar).
+- CI builds and tests the helper on Windows x64 and Windows on Arm, runs the tests on Linux, macOS and both Windows types, and builds the zip.
+
 ## 0.1.4
 
 - On Windows, only real GPUs are listed. Software and display-only adapters (Basic Render, Basic Display, Remote Display, Hyper-V Video, USB display adapters) are left out, and a GPU that Windows reports more than once is listed once. In Windows Sandbox the widget showed four GPUs for a machine with two.
