@@ -7,6 +7,15 @@ import java.nio.file.Files
 import java.nio.file.OpenOption
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.AclEntry
+import java.nio.file.attribute.AclEntryFlag
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclEntryType
+import java.nio.file.attribute.AclFileAttributeView
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermissions
+import java.io.IOException
+import java.util.EnumSet
 import java.security.MessageDigest
 
 /**
@@ -17,6 +26,11 @@ import java.security.MessageDigest
  *   and holds only the file. Windows loads some of a program's libraries from
  *   the program's own folder first, so a file dropped next to it would run
  *   inside it; [check] refuses the folder then.
+ * - The folder is the owner's alone ([OwnerOnly]): on Windows its only access
+ *   entry is its owner's, nothing inherited from the temp folder; elsewhere
+ *   it is 0700. Another user therefore cannot add a file between the check
+ *   and the start. [check] verifies it again; a copy where it cannot be set
+ *   is refused.
  * - The file is written with CREATE_NEW, so a file or link placed at its path
  *   first is never written through.
  * - [check] opens the file so that, on Windows, no one else may write, rename
@@ -45,6 +59,10 @@ internal class PrivateCopy private constructor(
             return Check(null, "${file.fileName} could not be opened ($e)")
         }
         try {
+            OwnerOnly.problem(dir)?.let {
+                ch.close()
+                return Check(null, "its folder is not the owner's alone ($it)")
+            }
             val others = Files.list(dir).use { s -> s.map { it.fileName.toString() }.filter { it != file.fileName.toString() }.toList() }
             if (others.isNotEmpty()) {
                 ch.close()
@@ -105,10 +123,19 @@ internal class PrivateCopy private constructor(
          * Copy [content] into a new folder named [prefix] plus random characters
          * under [root]. [sha256] is the value every later [check] expects.
          */
-        fun create(root: Path, prefix: String, name: String, content: InputStream, sha256: String, options: Set<OpenOption>): PrivateCopy {
+        fun create(
+            root: Path,
+            prefix: String,
+            name: String,
+            content: InputStream,
+            sha256: String,
+            options: Set<OpenOption>,
+            restrict: (Path) -> Unit = OwnerOnly::restrict,
+        ): PrivateCopy {
             Files.createDirectories(root)
             val dir = Files.createTempDirectory(root, prefix)
             try {
+                restrict(dir)
                 val file = dir.resolve(name)
                 writeNew(file, content)
                 // Only matters where a program needs the bit (tests on Linux and macOS).
@@ -142,5 +169,56 @@ internal class PrivateCopy private constructor(
                 Files.walk(dir).use { s -> s.sorted(Comparator.reverseOrder()).forEach { runCatching { Files.delete(it) } } }
             }
         }
+    }
+}
+
+/** A folder that only its owner may open. */
+internal object OwnerOnly {
+    private val RWX_OWNER = PosixFilePermissions.fromString("rwx------")
+
+    /**
+     * Make [dir] its owner's alone and check that it is. On Windows: one
+     * access entry, its owner allowed everything, passed on to what is
+     * created inside, and nothing else (the entries inherited from the
+     * parent folder are replaced). On Linux and macOS: 0700. An
+     * [IOException] when the file system offers neither or the result is
+     * not as set.
+     */
+    fun restrict(dir: Path) {
+        val acl = Files.getFileAttributeView(dir, AclFileAttributeView::class.java)
+        when {
+            acl != null -> {
+                val entry = AclEntry.newBuilder()
+                    .setType(AclEntryType.ALLOW)
+                    .setPrincipal(acl.owner)
+                    .setPermissions(EnumSet.allOf(AclEntryPermission::class.java))
+                    .setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT)
+                    .build()
+                acl.acl = listOf(entry)
+            }
+            Files.getFileAttributeView(dir, PosixFileAttributeView::class.java) != null ->
+                Files.setPosixFilePermissions(dir, RWX_OWNER)
+            else -> throw IOException("the file system of $dir has no access control")
+        }
+        problem(dir)?.let { throw IOException("$dir could not be made its owner's alone: $it") }
+    }
+
+    /** Null when [dir] is its owner's alone, otherwise what is wrong. */
+    fun problem(dir: Path): String? = try {
+        val acl = Files.getFileAttributeView(dir, AclFileAttributeView::class.java)
+        if (acl != null) {
+            val owner = acl.owner
+            val entries = acl.acl
+            when {
+                entries.size != 1 -> "${entries.size} access entries, not only the owner's"
+                entries[0].type() != AclEntryType.ALLOW || entries[0].principal() != owner -> "its access entry is not the owner's"
+                else -> null
+            }
+        } else {
+            val perms = Files.getPosixFilePermissions(dir)
+            if (perms == RWX_OWNER) null else "permissions ${PosixFilePermissions.toString(perms)}"
+        }
+    } catch (e: Exception) {
+        "its access control could not be read ($e)"
     }
 }

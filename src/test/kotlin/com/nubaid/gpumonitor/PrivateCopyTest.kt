@@ -7,11 +7,18 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.AclEntry
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclEntryType
+import java.nio.file.attribute.AclFileAttributeView
+import java.nio.file.attribute.PosixFilePermissions
 
 class PrivateCopyTest {
 
@@ -100,6 +107,80 @@ class PrivateCopyTest {
         } finally {
             c.delete()
         }
+    }
+
+    private val isWindows = System.getProperty("os.name").startsWith("Windows")
+
+    @Test
+    fun `on Linux and macOS the folder is the owner's alone`() {
+        assumeFalse(isWindows)
+        val c = copy()
+        try {
+            assertEquals(PosixFilePermissions.fromString("rwx------"), Files.getPosixFilePermissions(c.dir))
+        } finally {
+            c.delete()
+        }
+    }
+
+    @Test
+    fun `on Linux and macOS a folder opened to others is refused at the next check`() {
+        assumeFalse(isWindows)
+        val c = copy()
+        try {
+            Files.setPosixFilePermissions(c.dir, PosixFilePermissions.fromString("rwxrwxr-x"))
+            val r = c.check()
+            assertNull(r.lock)
+            assertTrue(r.problem!!, r.problem!!.contains("not the owner's alone"))
+        } finally {
+            c.delete()
+        }
+    }
+
+    @Test
+    fun `on Windows the folder's only access entry is its owner's`() {
+        assumeTrue(isWindows)
+        val c = copy()
+        try {
+            val acl = Files.getFileAttributeView(c.dir, AclFileAttributeView::class.java).acl
+            assertEquals(acl.toString(), 1, acl.size)
+            assertEquals(AclEntryType.ALLOW, acl[0].type())
+            assertEquals(Files.getOwner(c.dir), acl[0].principal())
+            assertNotNull(c.check().lock?.also { it.close() })
+        } finally {
+            c.delete()
+        }
+    }
+
+    @Test
+    fun `on Windows a folder opened to others is refused at the next check`() {
+        assumeTrue(isWindows)
+        val c = copy()
+        try {
+            val view = Files.getFileAttributeView(c.dir, AclFileAttributeView::class.java)
+            val everyone = c.dir.fileSystem.userPrincipalLookupService.lookupPrincipalByGroupName("Everyone")
+            val entry = AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(everyone)
+                .setPermissions(AclEntryPermission.ADD_FILE, AclEntryPermission.WRITE_DATA).build()
+            view.acl = view.acl + entry
+            val r = c.check()
+            assertNull(r.lock)
+            assertTrue(r.problem!!, r.problem!!.contains("not the owner's alone"))
+        } finally {
+            c.delete()
+        }
+    }
+
+    @Test
+    fun `a folder that cannot be made the owner's alone is refused and removed`() {
+        val before = Files.list(root).use { it.count() }
+        try {
+            PrivateCopy.create(root, "t-", "gpumon.exe", ByteArrayInputStream(content), sha, PrivateCopy.openOptions()) {
+                throw java.io.IOException("no access control on this file system")
+            }
+            fail("created")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message!!.contains("no access control"))
+        }
+        assertEquals(before, Files.list(root).use { it.count() })
     }
 
     @Test
