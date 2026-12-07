@@ -9,9 +9,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.util.concurrency.AppExecutorUtil
 import java.io.File
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 
 @Service(Service.Level.APP)
@@ -26,6 +24,15 @@ class GpuMonitorService : Disposable {
          * about 14 s on a busy machine, so this leaves room for a slow start.
          */
         const val FIRST_LINE_TIMEOUT_MS = 60_000L
+
+        /**
+         * The helper prints its first line once its counter query is open,
+         * measured at 0.2 s. One that has printed nothing by then is ended and
+         * the PowerShell collector takes over for the session.
+         */
+        const val HELPER_FIRST_LINE_TIMEOUT_MS = 30_000L
+
+        private const val SCRIPT_PREFIX = "gpu-monitor-script-"
 
         private val LOG = logger<GpuMonitorService>()
 
@@ -44,10 +51,44 @@ class GpuMonitorService : Disposable {
     val latest: GpuSnapshot? get() = hub.latest
 
     /** The extracted script, written once per session rather than per restart. */
-    @Volatile
-    private var scriptPath: Path? = null
+    private var script: PrivateCopy? = null
 
     private val nvidiaSmi = NvidiaSmiBackoff()
+
+    private val tempRoot: Path get() = Path.of(PathManager.getTempPath())
+
+    /** Made on the first Windows launch, on a pooled thread: it reads the plugin jar. */
+    private val windows: WindowsCollector by lazy {
+        val env = System.getenv()
+        val rid = HelperRid.candidates(System.getProperty("os.arch")).firstOrNull {
+            HelperHashes.forRid(it).isNotEmpty() && javaClass.getResource("/helpers/$it/gpumon.exe") != null
+        }
+        val helper = HelperCollector(
+            bundle = rid?.let { r -> HelperCollector.Bundle(r, HelperHashes.forRid(r)) { javaClass.getResourceAsStream("/helpers/$r/gpumon.exe") } },
+            folderRoot = tempRoot,
+            lockOptions = PrivateCopy.openOptions(),
+            environment = ChildEnvironment::clean,
+            intervalMs = INTERVAL_MS,
+            firstLineTimeoutMs = HELPER_FIRST_LINE_TIMEOUT_MS,
+            log = { LOG.info(it) },
+            nvidiaSmi = { onSpawn ->
+                NvidiaSmiReader(
+                    exe = WindowsPaths.nvidiaSmiCandidates(env).firstOrNull { File(it).isFile },
+                    directory = File(WindowsPaths.system32(env)),
+                    environment = ChildEnvironment::clean,
+                    intervalMs = INTERVAL_MS,
+                    backoff = nvidiaSmi,
+                    onSpawn = onSpawn,
+                    log = { LOG.info(it) },
+                )
+            },
+        )
+        helperCollector = helper
+        WindowsCollector(helper, ::launchPowerShell) { LOG.info(it) }
+    }
+
+    @Volatile
+    private var helperCollector: HelperCollector? = null
 
     /**
      * Nothing is started here. Construction happens on whatever thread first
@@ -86,39 +127,62 @@ class GpuMonitorService : Disposable {
         hub.latest?.let { runCatching { listener(it) } }
     }
 
-    // ---------- Windows: long-running PowerShell collector ----------
-
-    /**
-     * Extract the collector once and reuse it.
-     *
-     * The original extracted a fresh `gpu-monitor-<nanoTime>.ps1` on every
-     * restart attempt and registered each one with `File.deleteOnExit()`. A
-     * script that exits immediately — execution policy forced to AllSigned by
-     * GPO, Constrained Language Mode, AV quarantine — therefore leaked one
-     * 18 KB temp file and one permanently-retained `DeleteOnExitHook` entry
-     * every five seconds for the whole IDE session.
-     */
-    private fun extractScript(): Path {
-        scriptPath?.let { if (Files.exists(it)) return it }
-        // Randomized filename: avoids another local process pre-staging a
-        // malicious file at a predictable path before we write/execute the real one.
-        val target = Path.of(PathManager.getTempPath(), "gpu-monitor-${System.nanoTime()}.ps1")
-        javaClass.getResourceAsStream("/gpu-collector.ps1").use { ins ->
-            requireNotNull(ins) { "gpu-collector.ps1 missing from the plugin jar" }
-            Files.copy(ins, target, StandardCopyOption.REPLACE_EXISTING)
-        }
-        scriptPath = target
-        return target
-    }
+    // ---------- Windows: the helper, or the PowerShell collector ----------
 
     private fun launchWindowsCollector(exited: (Long) -> Unit): AutoCloseable? {
         val run = hub.newRun()
+        val h = windows.launch(run::publish, hub::wantsProcesses, exited)
+        if (h == null) {
+            run.close()
+            return null
+        }
+        return AutoCloseable {
+            // Closed first: nothing published after the stop.
+            run.close()
+            h.close()
+        }
+    }
+
+    /**
+     * The collector script, copied once per session into a private folder
+     * like the helper and checked before each start against the SHA-256 of
+     * the plugin's own copy.
+     *
+     * Before, it went to a fixed folder with a random file name: a fresh
+     * file per restart in the oldest version (one leaked temp file every few
+     * seconds when the script could not run), later one per session.
+     */
+    @Synchronized
+    private fun scriptCopy(): PrivateCopy {
+        script?.let { return it }
+        val bytes = requireNotNull(javaClass.getResourceAsStream("/gpu-collector.ps1")) { "gpu-collector.ps1 missing from the plugin jar" }
+            .use { it.readBytes() }
+        PrivateCopy.deleteStale(tempRoot, SCRIPT_PREFIX)
+        return PrivateCopy.create(tempRoot, SCRIPT_PREFIX, "gpu-collector.ps1", bytes.inputStream(), PrivateCopy.sha256(bytes), PrivateCopy.openOptions())
+            .also { script = it }
+    }
+
+    private fun launchPowerShell(publish: (GpuSnapshot) -> Unit, exited: (Long) -> Unit): AutoCloseable? {
+        val ps = WindowsPaths.powerShell(System.getenv())
+        val copy = try {
+            scriptCopy()
+        } catch (e: Exception) {
+            // Resource absent from the jar, temp folder not writable. Logged, so
+            // a packaging regression is distinguishable from "no GPU".
+            LOG.warn("GPU collector script could not be copied; the widget will show n/a", e)
+            return null
+        }
+        val checked = copy.check()
+        val lock = checked.lock ?: run {
+            LOG.warn("GPU collector script not started: ${checked.problem}")
+            return null
+        }
         val lp = try {
             LineProcess(
                 listOf(
-                    "powershell.exe", "-NoProfile", "-NonInteractive",
+                    ps, "-NoProfile", "-NonInteractive",
                     "-ExecutionPolicy", "Bypass",
-                    "-File", extractScript().toString(),
+                    "-File", copy.file.toString(),
                     "-IntervalMs", INTERVAL_MS.toString(),
                     // Exit if this IDE dies without destroying us.
                     "-ParentPid", ProcessHandle.current().pid().toString(),
@@ -128,20 +192,23 @@ class GpuMonitorService : Disposable {
                     "-Processes"
                 ),
                 "GpuMonitor-reader",
-                onLine = { line -> SnapshotParser.parse(line)?.let(run::publish) },
-                onExit = exited,
+                onLine = { line -> SnapshotParser.parse(line)?.let(publish) },
+                onExit = { lived ->
+                    runCatching { lock.close() }
+                    exited(lived)
+                },
                 firstLineTimeoutMs = FIRST_LINE_TIMEOUT_MS,
+                directory = copy.dir.toFile(),
+                environment = ChildEnvironment::clean,
             )
         } catch (e: Exception) {
-            // powershell.exe missing, resource absent from the jar, temp dir not
-            // writable. Logged, so a packaging regression is distinguishable
-            // from "this machine has no GPU".
-            LOG.warn("GPU collector failed to start; the widget will show n/a", e)
+            runCatching { lock.close() }
+            LOG.warn("Windows PowerShell could not be started ($ps); the widget will show n/a", e)
             return null
         }
         return AutoCloseable {
-            run.close()
             lp.stop()
+            runCatching { lock.close() }
         }
     }
 
@@ -258,9 +325,12 @@ class GpuMonitorService : Disposable {
         // Stops the collector or poller and waits (at most 2 s) for the
         // collector process to go. No new one can be started afterwards.
         supervisor.dispose()
-        // deleteOnExit never fires if the IDE is killed, so clean up eagerly.
-        scriptPath?.let { runCatching { Files.deleteIfExists(it) } }
-        scriptPath = null
+        // Every run is closed by now, so nothing holds the copies open.
+        synchronized(this) {
+            script?.delete()
+            script = null
+        }
+        helperCollector?.dispose()
         hub.removeAll()
     }
 }

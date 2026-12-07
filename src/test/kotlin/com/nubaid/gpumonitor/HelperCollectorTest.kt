@@ -1,0 +1,353 @@
+package com.nubaid.gpumonitor
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Before
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * The helper's launch, run and fallback, driven with a bash script standing
+ * in for gpumon.exe: it records its arguments, folder and stdin, prints
+ * fixture lines and exits at end of stdin as gpumon does. RealHelperTest
+ * runs the real program on Windows.
+ */
+class HelperCollectorTest {
+
+    private val root: Path = Files.createDirectories(Path.of("build/tmp/helper-collector-test")).toAbsolutePath()
+    private lateinit var marks: File
+    private val lines = javaClass.getResourceAsStream("/gpumon/recorded-host-laptop.jsonl")!!.bufferedReader().readLines().filter { it.isNotBlank() }
+
+    @Before
+    fun setUp() {
+        assumeFalse("bash stands in for gpumon.exe", System.getProperty("os.name").startsWith("Windows"))
+        marks = Files.createTempDirectory(root, "marks-").toFile()
+    }
+
+    /** A fake helper that prints [out] lines (all fixture lines by default), then [then]. */
+    private fun fake(out: List<String> = lines, then: String = "loop", pre: String = ""): ByteArray {
+        val m = marks.absolutePath
+        val body = when (then) {
+            // Reads commands until end of input, as gpumon does, then exits 0.
+            "loop" -> """
+                while true; do
+                  if read -r -t 1 cmd; then echo "${'$'}cmd" >> '$m/stdin'
+                  elif [ ${'$'}? -le 128 ]; then echo eof > '$m/eof'; exit 0; fi
+                done
+            """.trimIndent()
+            else -> then
+        }
+        val printed = out.joinToString("\n") { "printf '%s\\n' '" + it.replace("'", "'\\''") + "'" }
+        return """
+            |#!/bin/bash
+            |printf '%s\n' "${'$'}@" > '$m/args'
+            |pwd -P > '$m/cwd'
+            |env > '$m/env'
+            |$printed
+            |$pre
+            |$body
+            |""".trimMargin().toByteArray()
+    }
+
+    private fun bundle(bytes: ByteArray, sha: String = PrivateCopy.sha256(bytes)) =
+        HelperCollector.Bundle("win-x64", sha) { ByteArrayInputStream(bytes) }
+
+    private val logged: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+    private fun collector(b: HelperCollector.Bundle?, firstLineTimeoutMs: Long = 10_000) = HelperCollector(
+        bundle = b,
+        folderRoot = root,
+        lockOptions = PrivateCopy.openOptions(),
+        environment = ChildEnvironment::clean,
+        intervalMs = 2000,
+        firstLineTimeoutMs = firstLineTimeoutMs,
+        log = { logged += it },
+    )
+
+    private class Sink {
+        val snaps: MutableList<GpuSnapshot> = Collections.synchronizedList(mutableListOf())
+        val exited = CountDownLatch(1)
+        val exitedCalls = AtomicInteger()
+        val noSnapshot = CountDownLatch(1)
+        val wantsProcesses = AtomicBoolean(false)
+        fun waitFor(n: Int, ms: Long = 10_000): Boolean {
+            val end = System.currentTimeMillis() + ms
+            while (snaps.size < n && System.currentTimeMillis() < end) Thread.sleep(20)
+            return snaps.size >= n
+        }
+    }
+
+    private fun HelperCollector.start(s: Sink) = start(
+        publish = { s.snaps += it },
+        wantsProcesses = { s.wantsProcesses.get() },
+        exited = { s.exitedCalls.incrementAndGet(); s.exited.countDown() },
+        noSnapshot = { s.noSnapshot.countDown() },
+    )
+
+    private fun waitForFile(f: File, ms: Long = 5000): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (!f.exists() && System.currentTimeMillis() < end) Thread.sleep(20)
+        return f.exists()
+    }
+
+    @Test
+    fun `the helper runs from its private copy, by absolute path, in its own folder`() {
+        val c = collector(bundle(fake()))
+        val s = Sink()
+        val run = c.start(s)!!
+        try {
+            assertTrue(s.waitFor(6))
+            val dir = File(run.command[0]).parentFile
+            assertTrue(File(run.command[0]).isAbsolute)
+            assertEquals("gpumon.exe", File(run.command[0]).name)
+            assertEquals(listOf("gpumon.exe"), dir.list()!!.toList())
+            assertEquals(dir.canonicalPath, File(marks, "cwd").readText().trim())
+            assertEquals(listOf("--interval", "2000", "--rows", "15", "--eco"), File(marks, "args").readLines())
+            // The first, counter-free line is not shown.
+            assertEquals(6, s.snaps.size)
+            assertEquals(listOf("0_111d2", "0_116e4"), s.snaps[0].adapters.map { it.luid })
+            assertNull(c.unusable)
+        } finally {
+            run.close()
+            c.dispose()
+        }
+    }
+
+    @Test
+    fun `the helper starts with process detail when it is wanted`() {
+        val c = collector(bundle(fake()))
+        val s = Sink().apply { wantsProcesses.set(true) }
+        val run = c.start(s)!!
+        try {
+            assertTrue(waitForFile(File(marks, "args")))
+            assertTrue(File(marks, "args").readLines().contains("--processes"))
+        } finally {
+            run.close()
+            c.dispose()
+        }
+    }
+
+    @Test
+    fun `stop closes stdin and the helper exits by itself`() {
+        val c = collector(bundle(fake()))
+        val s = Sink()
+        val run = c.start(s)!!
+        assertTrue(s.waitFor(1))
+        val t0 = System.nanoTime()
+        run.close()
+        assertTrue("took ${(System.nanoTime() - t0) / 1_000_000} ms", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0) < 2500)
+        assertTrue(File(marks, "eof").exists())
+        assertEquals(0, run.process.exitValue())
+        // A deliberate stop is not an exit to recover from.
+        assertEquals(0, s.exitedCalls.get())
+        assertEquals(1L, s.noSnapshot.count)
+        c.dispose()
+    }
+
+    @Test
+    fun `process detail is switched over stdin without a restart`() {
+        // The fixture lines, then two more after a pause, then commands are read.
+        val more = listOf(lines[1], lines[3]).joinToString("\n") { "sleep 0.5; printf '%s\\n' '$it'" }
+        val c = collector(bundle(fake(pre = more)))
+        val s = Sink()
+        val run = c.start(s)!!
+        try {
+            assertTrue(s.waitFor(1))
+            s.wantsProcesses.set(true)
+            assertTrue(waitForFile(File(marks, "stdin")))
+            Thread.sleep(500)
+            assertEquals(listOf("processes 1"), File(marks, "stdin").readLines().take(1))
+        } finally {
+            run.close()
+            c.dispose()
+        }
+    }
+
+    @Test
+    fun `a helper that exits before its first snapshot is not used again this session`() {
+        val c = collector(bundle(fake(out = listOf("not json"), then = "exit 3")))
+        val s = Sink()
+        assertNotNull(c.start(s))
+        assertTrue(s.noSnapshot.await(5, TimeUnit.SECONDS))
+        assertEquals(0, s.exitedCalls.get())
+        assertTrue(c.unusable!!, c.unusable!!.contains("before its first snapshot"))
+        File(marks, "args").delete()
+        assertNull(c.start(Sink()))
+        Thread.sleep(200)
+        assertFalse("not started again", File(marks, "args").exists())
+        c.dispose()
+    }
+
+    @Test
+    fun `a helper that prints nothing is ended by the first-line watchdog and not used again`() {
+        val c = collector(bundle(fake(out = emptyList(), then = "exec sleep 30")), firstLineTimeoutMs = 500)
+        val s = Sink()
+        val run = c.start(s)!!
+        assertTrue(s.noSnapshot.await(8, TimeUnit.SECONDS))
+        assertFalse(run.process.isAlive)
+        assertNotNull(c.unusable)
+        c.dispose()
+    }
+
+    @Test
+    fun `a helper that exits after its first snapshot is restarted like any collector`() {
+        val c = collector(bundle(fake(then = "exit 1")))
+        val s = Sink()
+        c.start(s)!!
+        assertTrue(s.exited.await(5, TimeUnit.SECONDS))
+        assertEquals(1L, s.noSnapshot.count)
+        assertNull(c.unusable)
+        c.dispose()
+    }
+
+    @Test
+    fun `a helper whose SHA-256 differs from the compiled-in value is never started`() {
+        val c = collector(bundle(fake(), sha = "0".repeat(64)))
+        assertNull(c.start(Sink()))
+        assertTrue(c.unusable!!, c.unusable!!.contains("SHA-256"))
+        Thread.sleep(200)
+        assertFalse(File(marks, "args").exists())
+        c.dispose()
+    }
+
+    @Test
+    fun `a copy whose folder gained a file is refused at the next start`() {
+        val c = collector(bundle(fake()))
+        val s = Sink()
+        val run = c.start(s)!!
+        assertTrue(s.waitFor(1))
+        run.close()
+        val dir = File(run.command[0]).parentFile
+        File(dir, "version.dll").writeText("x")
+        assertNull(c.start(Sink()))
+        assertTrue(c.unusable!!, c.unusable!!.contains("version.dll"))
+        c.dispose()
+        assertFalse(dir.exists())
+    }
+
+    @Test
+    fun `without a helper for this CPU nothing is started`() {
+        val c = collector(null)
+        assertNull(c.start(Sink()))
+        assertNotNull(c.unusable)
+    }
+
+    @Test
+    fun `a helper that cannot be copied is not used`() {
+        // The temp folder is a file, so no folder can be made in it.
+        val notADir = Files.createTempFile(root, "file-", ".tmp")
+        val c = HelperCollector(bundle(fake()), notADir.resolve("sub"), PrivateCopy.openOptions(), ChildEnvironment::clean, 2000, 10_000, { logged += it })
+        assertNull(c.start(Sink()))
+        assertTrue(c.unusable!!, c.unusable!!.contains("could not be copied"))
+        Files.delete(notADir)
+    }
+
+    @Test
+    fun `runtime variables that load code into a process are not passed on`() {
+        val env = mutableMapOf(
+            "PATH" to "/usr/bin", "COR_PROFILER" to "x", "cor_enable_profiling" to "1", "COMPLUS_X" to "1",
+            "CORECLR_PROFILER_PATH" to "x", "DOTNET_STARTUP_HOOKS" to "x", "APPDOMAIN_MANAGER_ASM" to "x",
+            "MSBUILDEXTENSIONSPATH" to "x", "NUGET_PACKAGES" to "x", "TEMP" to "/t",
+        )
+        ChildEnvironment.clean(env)
+        assertEquals(setOf("PATH", "TEMP"), env.keys)
+    }
+
+    @Test
+    fun `the helper for the CPU`() {
+        assertEquals(listOf("win-x64"), HelperRid.candidates("amd64"))
+        assertEquals(listOf("win-x64"), HelperRid.candidates("x86_64"))
+        // An arm64 IDE falls back to the x64 helper, which Windows runs emulated.
+        assertEquals(listOf("win-arm64", "win-x64"), HelperRid.candidates("aarch64"))
+        assertEquals(emptyList<String>(), HelperRid.candidates("x86"))
+    }
+
+    // ---- WindowsCollector: the helper first, PowerShell as fallback ----
+
+    private class FakePowerShell(val result: Boolean = true) {
+        val starts = AtomicInteger()
+        val closed = AtomicInteger()
+        var exited: ((Long) -> Unit)? = null
+        fun launch(publish: (GpuSnapshot) -> Unit, exited: (Long) -> Unit): AutoCloseable? {
+            starts.incrementAndGet()
+            this.exited = exited
+            return if (result) AutoCloseable { closed.incrementAndGet() } else null
+        }
+    }
+
+    private fun waitUntil(ms: Long = 5000, cond: () -> Boolean): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (!cond() && System.currentTimeMillis() < end) Thread.sleep(20)
+        return cond()
+    }
+
+    @Test
+    fun `when the helper exits before its first snapshot PowerShell starts in the same launch`() {
+        val ps = FakePowerShell()
+        val w = WindowsCollector(collector(bundle(fake(out = emptyList(), then = "exit 2"))), ps::launch) { logged += it }
+        val exits = AtomicInteger()
+        val h = w.launch({}, { false }, { exits.incrementAndGet() })!!
+        assertTrue(waitUntil { ps.starts.get() == 1 })
+        assertEquals(0, exits.get())
+        h.close()
+        assertEquals(1, ps.closed.get())
+        assertTrue(logged.toString(), logged.any { it.contains("PowerShell") && it.contains("before its first snapshot") })
+        // The next launch goes straight to PowerShell and logs nothing new.
+        val n = logged.size
+        w.launch({}, { false }, {})!!.close()
+        assertEquals(2, ps.starts.get())
+        assertEquals(n, logged.size)
+    }
+
+    @Test
+    fun `the collector in use and why is logged`() {
+        val ps = FakePowerShell()
+        val c = collector(bundle(fake()))
+        val w = WindowsCollector(c, ps::launch) { logged += it }
+        val h = w.launch({}, { false }, {})!!
+        h.close()
+        assertEquals(0, ps.starts.get())
+        assertTrue(logged.toString(), logged.any { it.contains("gpumon.exe") && it.contains("SHA-256") })
+        c.dispose()
+    }
+
+    @Test
+    fun `without a helper PowerShell runs and the reason is logged`() {
+        val ps = FakePowerShell()
+        val w = WindowsCollector(collector(null), ps::launch) { logged += it }
+        assertNotNull(w.launch({}, { false }, {}))
+        assertEquals(1, ps.starts.get())
+        assertTrue(logged.toString(), logged.any { it.contains("PowerShell") && it.contains("no gpumon.exe") })
+    }
+
+    @Test
+    fun `if PowerShell cannot start after the helper failed, the run counts as exited`() {
+        val ps = FakePowerShell(result = false)
+        val w = WindowsCollector(collector(bundle(fake(out = emptyList(), then = "exit 2"))), ps::launch) { logged += it }
+        val exits = AtomicInteger()
+        w.launch({}, { false }, { exits.incrementAndGet() })!!
+        assertTrue(waitUntil { exits.get() == 1 })
+    }
+
+    @Test
+    fun `a launch stopped while the helper is replaced leaves nothing running`() {
+        val ps = FakePowerShell()
+        val w = WindowsCollector(collector(bundle(fake(out = emptyList(), then = "exit 2"))), ps::launch) { logged += it }
+        val h = w.launch({}, { false }, {})!!
+        h.close()
+        Thread.sleep(500)
+        assertEquals(ps.starts.get(), ps.closed.get())
+    }
+}
