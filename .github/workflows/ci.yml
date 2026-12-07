@@ -210,6 +210,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      # The three IDEs (the one the plugin builds against and the two it is
+      # verified against), downloaded and unpacked, need more room than the
+      # runner has free: the first try ended with "No space left on device".
+      # These preinstalled SDKs are not used here.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -236,7 +245,9 @@ jobs:
             cp "$RUNNER_TEMP/helpers/$rid/gpumon.exe" "helpers/$rid/gpumon.exe"
           done
       - name: Verify the plugin
-        run: ./gradlew verifyPlugin -PrequireHelpers --console=plain
+        run: |
+          ./gradlew verifyPlugin -PrequireHelpers --console=plain
+          df -h /
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -284,10 +295,14 @@ jobs:
       - name: Check that -PrequireHelpers refuses a build without both helpers
         run: |
           mkdir -p build/no-helpers
-          if ./gradlew bundleHelpers -PrequireHelpers -PgpumonHelpers=build/no-helpers --console=plain; then
+          if ./gradlew bundleHelpers -PrequireHelpers -PgpumonHelpers=build/no-helpers --console=plain > no-helpers.log 2>&1; then
+            cat no-helpers.log
             echo "bundleHelpers -PrequireHelpers succeeded without helpers"
             exit 1
           fi
+          cat no-helpers.log
+          # Failed for the right reason, not for another one.
+          grep -F -- '-PrequireHelpers: no gpumon.exe (or an empty one) for win-x64, win-arm64' no-helpers.log
       - name: Build the plugin
         run: ./gradlew buildPlugin -PrequireHelpers --console=plain
       - name: Check the zip
