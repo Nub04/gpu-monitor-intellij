@@ -52,6 +52,44 @@ class CollectorScriptTest {
     }
 
     @Test
+    fun `libraries called through DllImport are loaded from System32 only`() {
+        // nvml.dll is not in System32 on every driver; a bare-name load then
+        // searched the current directory and PATH.
+        assertTrue(script.contains("[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]"))
+    }
+
+    @Test
+    fun `NVML is started only when DXGI listed an NVIDIA adapter`() {
+        val start = script.lines().filter { it.contains("[NvmlReader]::Start()") }
+        assertTrue("expected one call: $start", start.size == 1 && start[0].contains("\$script:DxgiHasNvidia"))
+        assertTrue(script.contains("if (\$vid -eq 0x10DE) { \$script:DxgiHasNvidia = \$true }"))
+    }
+
+    @Test
+    fun `nvidia-smi is looked for at its install paths only, System32 first`() {
+        assertFalse("PATH lookup", script.contains("Get-Command nvidia-smi"))
+        val sys32 = script.indexOf("\"\$env:SystemRoot\\System32\\nvidia-smi.exe\"")
+        val nvsmi = script.indexOf("\"\$env:ProgramFiles\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe\"")
+        assertTrue("System32 $sys32, NVSMI $nvsmi", sys32 > 0 && nvsmi > sys32)
+    }
+
+    @Test
+    fun `the watcher for the IDE going away starts before any device is queried`() {
+        val watch = script.indexOf("[ParentWatch]::Start(")
+        assertTrue("watcher not started", watch > 0)
+        for (q in listOf("[KmtEnum]::GetAdapterTypes(", "Get-CimInstance Win32_VideoController", "[DxgiEnum]::GetAdapters()", "[NvmlReader]::Start()", "Get-Counter -Counter \$paths")) {
+            val at = script.indexOf(q)
+            assertTrue("$q at $at, watcher at $watch", at > watch)
+        }
+    }
+
+    @Test
+    fun `no wording left from the VS Code extension`() {
+        assertFalse(script.contains("extension host", ignoreCase = true))
+        assertFalse(script.contains("extension's", ignoreCase = true))
+    }
+
+    @Test
     fun `script is plain ASCII outside comments`() {
         // Windows PowerShell 5.1 reads a BOM-less script as the ANSI code page.
         val bad = script.lines().withIndex().filter { (_, l) ->

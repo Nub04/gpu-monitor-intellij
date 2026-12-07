@@ -1,6 +1,7 @@
 package com.nubaid.gpumonitor
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -25,12 +26,18 @@ class CollectorWindowsTest {
         @BeforeClass
         @JvmStatic
         fun findPowerShell() {
-            val isWindows = System.getProperty("os.name").startsWith("Windows")
+            isWindows = System.getProperty("os.name").startsWith("Windows")
             wsl = !isWindows && File("/proc/sys/fs/binfmt_misc/WSLInterop").exists()
-            val candidates = if (isWindows) listOf("powershell.exe")
-            else listOf("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
-            powershell = candidates.firstOrNull { isWindows || File(it).canExecute() }
+            // By absolute path, as the plugin starts it.
+            val candidate = if (isWindows) WindowsPaths.powerShell(System.getenv())
+            else "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+            powershell = candidate.takeIf { File(it).isFile }
         }
+
+        private var isWindows = false
+
+        /** The unmodified collector's snapshot of this machine, taken once. */
+        private var live: GpuSnapshot? = null
     }
 
     private val script: String =
@@ -46,7 +53,10 @@ class CollectorWindowsTest {
     private fun runMutated(from: String, to: String): GpuSnapshot = runMutated(listOf(from to to))
 
     /** Applies every from -> to pair to a copy of the script, runs it with -Once and returns the snapshot. */
-    private fun runMutated(mutations: List<Pair<String, String>>): GpuSnapshot {
+    private fun runMutated(mutations: List<Pair<String, String>>): GpuSnapshot = runMutatedOutput(mutations).second
+
+    /** As [runMutated], and also returns everything the collector printed. */
+    private fun runMutatedOutput(mutations: List<Pair<String, String>>): Pair<String, GpuSnapshot> {
         assumeTrue("Windows PowerShell not available", powershell != null)
         for ((from, _) in mutations) assertTrue("mutation target not found in the script: $from", script.contains(from))
         val dir = File("build/tmp/collector-test").apply { mkdirs() }
@@ -65,7 +75,7 @@ class CollectorWindowsTest {
             val out = outFile.readText()
             val snap = out.lines().firstNotNullOfOrNull { SnapshotParser.parse(it) }
             assertNotNull("no snapshot from the collector; output was: $out; errors: ${errFile.readText().take(2000)}", snap)
-            return snap!!
+            return out to snap!!
         } finally {
             p?.let { if (it.isAlive) it.destroyForcibly() }
             f.delete()
@@ -73,6 +83,10 @@ class CollectorWindowsTest {
             errFile.delete()
         }
     }
+
+    /** The unmodified collector's snapshot of the machine running the test. */
+    private fun liveSnapshot(): GpuSnapshot =
+        live ?: runMutated("# GPU Monitor - shared Windows collector", "# GPU Monitor - shared Windows collector").also { live = it }
 
     /**
      * Runs the collector with its DXGI rows, D3DKMT adapter types, WMI video
@@ -89,7 +103,17 @@ class CollectorWindowsTest {
         /** Leave the real D3DKMT query in place (for [extra] mutations of it). */
         liveKmt: Boolean = false,
         extra: List<Pair<String, String>> = emptyList(),
-    ): GpuSnapshot {
+    ): GpuSnapshot = replayOutput(fixture, noDxgi, noKmt, noWmi, liveKmt, extra).second
+
+    /** As [replay], and also returns everything the collector printed. */
+    private fun replayOutput(
+        fixture: String,
+        noDxgi: Boolean = false,
+        noKmt: Boolean = false,
+        noWmi: Boolean = false,
+        liveKmt: Boolean = false,
+        extra: List<Pair<String, String>> = emptyList(),
+    ): Pair<String, GpuSnapshot> {
         assumeTrue("Windows PowerShell not available", powershell != null)
         val seams = listOfNotNull(
             "[DxgiEnum]::GetAdapters()" to "(Get-FxDxgi)",
@@ -110,7 +134,7 @@ class CollectorWindowsTest {
                 "\$script:FxNoDxgi = \$$noDxgi; \$script:FxNoKmt = \$$noKmt; \$script:FxNoWmi = \$$noWmi\n" +
                 resource("/adapters/replay.ps1").toString(Charsets.UTF_8)
             val anchor = "\$ErrorActionPreference = 'SilentlyContinue'"
-            return runMutated(listOf(anchor to "$anchor\n$prelude") + seams + extra)
+            return runMutatedOutput(listOf(anchor to "$anchor\n$prelude") + seams + extra)
         } finally {
             fx.delete()
         }
@@ -395,6 +419,8 @@ class CollectorWindowsTest {
 
     @Test(timeout = 120_000)
     fun `adapters are kept when no DXGI LUID matches the counters`() {
+        // A CI runner has no GPU, so there is nothing to keep there.
+        assumeTrue("no GPU on this machine", liveSnapshot().adapters.isNotEmpty())
         // The counter-less filter used to drop every adapter in that case.
         val s = runMutated("luidKey = ('{0:x}_{1:x}' -f", "luidKey = ('x{0:x}_{1:x}' -f")
         assertTrue("no adapters reported", s.adapters.isNotEmpty())
@@ -402,9 +428,101 @@ class CollectorWindowsTest {
 
     @Test(timeout = 120_000)
     fun `unmodified collector reports NVIDIA figures from NVML`() {
-        val s = runMutated("# GPU Monitor - shared Windows collector", "# GPU Monitor - shared Windows collector")
-        val nv = nvidiaAdapter(s)
+        val nv = nvidiaAdapter(liveSnapshot())
         assertEquals("dxgi+nvml+perf-counters", nv.source)
         assertNotNull(nv.tempC)
+    }
+
+    // ---- NVML is loaded only for an NVIDIA GPU ----
+
+    private val nvmlStart = "public static bool Start() {"
+    private val nvmlMarker = nvmlStart to "$nvmlStart Console.Out.WriteLine(\"NVML-START\"); Console.Out.Flush();"
+
+    @Test(timeout = 120_000)
+    fun `NVML is not loaded when DXGI lists no NVIDIA adapter`() {
+        val (out, s) = replayOutput("synthetic-vm-basic-display-only.json", extra = listOf(nvmlMarker))
+        assertEquals(emptyList<String>(), s.adapters.map { it.name })
+        assertFalse(out, out.contains("NVML-START"))
+    }
+
+    @Test(timeout = 120_000)
+    fun `NVML is loaded when DXGI lists an NVIDIA adapter`() {
+        val (out, _) = replayOutput("recorded-host-laptop.json", extra = listOf(nvmlMarker))
+        assertTrue(out, out.contains("NVML-START"))
+    }
+
+    // ---- The collector does not outlive the IDE while its start hangs ----
+
+    /** The WMI query made to hang for ten minutes, after the watcher has started. */
+    private val hangAtStart = "\$VideoControllers = @(Get-CimInstance Win32_VideoController)" to
+        "[Console]::Out.WriteLine('WATCHING'); [Console]::Out.Flush(); \$VideoControllers = @(Start-Sleep -Seconds 600; Get-CimInstance Win32_VideoController)"
+
+    private class Started(val process: Process, val out: File, private val files: List<File>) : AutoCloseable {
+        fun waitForOutput(text: String, timeoutMs: Long) {
+            val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            while (!out.readText().contains(text)) {
+                assertTrue("no '$text' within $timeoutMs ms; output: ${out.readText().take(2000)}", System.nanoTime() < end && process.isAlive)
+                Thread.sleep(100)
+            }
+        }
+
+        override fun close() {
+            if (process.isAlive) process.destroyForcibly()
+            process.waitFor(10, TimeUnit.SECONDS)
+            files.forEach { it.delete() }
+        }
+    }
+
+    /** Starts a mutated copy of the script in its normal sampling loop. Its stdin stays open until closed. */
+    private fun startMutated(mutations: List<Pair<String, String>>, vararg args: String): Started {
+        assumeTrue("Windows PowerShell not available", powershell != null)
+        for ((from, _) in mutations) assertTrue("mutation target not found in the script: $from", script.contains(from))
+        val dir = File("build/tmp/collector-test").apply { mkdirs() }
+        val f = Files.createTempFile(dir.toPath(), "collector-", ".ps1").toFile()
+        f.writeText(mutations.fold(script) { s, (from, to) -> s.replace(from, to) })
+        val outFile = File(f.path + ".out")
+        val errFile = File(f.path + ".err")
+        val p = ProcessBuilder(
+            listOf(powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", winPath(f)) + args,
+        ).redirectError(errFile).redirectOutput(outFile).start()
+        return Started(p, outFile, listOf(f, outFile, errFile))
+    }
+
+    /** Ends a Windows process by its Windows PID, also from WSL. */
+    private fun taskkill(pid: Long) {
+        val exe = if (isWindows) WindowsPaths.system32(System.getenv()) + "\\taskkill.exe" else "/mnt/c/Windows/System32/taskkill.exe"
+        val p = ProcessBuilder(exe, "/F", "/PID", pid.toString()).redirectErrorStream(true).start()
+        p.inputStream.readBytes()
+        assertTrue(p.waitFor(30, TimeUnit.SECONDS))
+    }
+
+    @Test(timeout = 120_000)
+    fun `the collector ends when its stdin closes while its start hangs`() {
+        startMutated(listOf(hangAtStart)).use { run ->
+            run.waitForOutput("WATCHING", 60_000)
+            run.process.outputStream.close() // what the IDE's end looks like from here
+            assertTrue("collector still running 30 s after its stdin closed", run.process.waitFor(30, TimeUnit.SECONDS))
+            assertFalse("a snapshot despite the hang", run.out.readText().contains("\"adapters\""))
+        }
+    }
+
+    @Test(timeout = 120_000)
+    fun `the collector ends when the IDE ends while its start hangs`() {
+        assumeTrue("Windows PowerShell not available", powershell != null)
+        // A stand-in for the IDE that prints its own Windows PID.
+        val parent = ProcessBuilder(powershell, "-NoProfile", "-NonInteractive", "-Command", "Write-Output \$PID; Start-Sleep -Seconds 600")
+            .redirectErrorStream(true).start()
+        try {
+            val pid = parent.inputStream.bufferedReader().readLine()!!.trim().toLong()
+            startMutated(listOf(hangAtStart), "-ParentPid", pid.toString()).use { run ->
+                run.waitForOutput("WATCHING", 60_000)
+                Thread.sleep(1000) // let the watcher open the parent
+                taskkill(pid)
+                // stdin is still open here, so only the parent watch can end it.
+                assertTrue("collector still running 30 s after its parent ended", run.process.waitFor(30, TimeUnit.SECONDS))
+            }
+        } finally {
+            parent.destroyForcibly()
+        }
     }
 }

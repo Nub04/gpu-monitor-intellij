@@ -14,7 +14,8 @@ param(
 $extra = $CollectorArgs
 if ($WithParent) { $extra = "$extra -ParentPid $PID" }
 $psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = 'powershell.exe'
+# By absolute path: a bare name is looked for in the current directory first.
+$psi.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$Script`" $extra"
 $psi.UseShellExecute = $false
 $psi.RedirectStandardOutput = $true

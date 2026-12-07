@@ -7,8 +7,8 @@ param(
     [int]$IntervalMs = 2000,
     [switch]$Once,
     [switch]$DebugDump,
-    # PID of the extension host. When it disappears, so do we. Without this the
-    # collector outlives a crashed host and keeps sampling counters forever.
+    # PID of the IDE. When it disappears, so do we. Without this the
+    # collector outlives a crashed IDE and keeps sampling counters forever.
     [int]$ParentPid = 0,
     # Per-process GPU counters are only needed by the dashboard, and they are
     # the expensive part of the sample: '\GPU Engine(*)' and
@@ -66,6 +66,46 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+
+// Every library called through DllImport below (dxgi, gdi32, psapi, nvml) is
+// loaded from System32 only. nvml.dll is not in System32 on every driver; a
+// bare-name load then searched the current directory and PATH.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
+// Ends this process when the IDE goes away, also while the main thread is
+// stuck in a driver call during start-up, when no sample loop runs to notice:
+// one thread waits on the parent process, another reads stdin to its end.
+public static class ParentWatch {
+    public static void Start(int parentPid, bool watchStdin) {
+        if (parentPid > 0) {
+            System.Diagnostics.Process parent = null;
+            try { parent = System.Diagnostics.Process.GetProcessById(parentPid); }
+            catch (ArgumentException) { End(); }   // already gone
+            catch (Exception) { }
+            if (parent != null) Run(() => { parent.WaitForExit(); End(); });
+        }
+        if (watchStdin) {
+            Run(() => {
+                var input = Console.OpenStandardInput();
+                var buf = new byte[256];
+                while (input.Read(buf, 0, buf.Length) > 0) { }
+                End();
+            });
+        }
+    }
+
+    static void Run(System.Threading.ThreadStart body) {
+        var t = new System.Threading.Thread(() => { try { body(); } catch (Exception) { } });
+        t.IsBackground = true;
+        t.Start();
+    }
+
+    // TerminateProcess, not a normal exit: a main thread stuck while loading a
+    // driver library holds the loader lock, which a normal exit waits for.
+    static void End() {
+        try { System.Diagnostics.Process.GetCurrentProcess().Kill(); } catch (Exception) { Environment.Exit(0); }
+    }
+}
 
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 public struct DXGI_ADAPTER_DESC1 {
@@ -325,6 +365,12 @@ $script:DxgiAddTypeErr = $null
 # the guessed phys-index mapping below (wrong LUIDs, iGPU stuck at 0%).
 try { Add-Type -TypeDefinition $DxgiSrc -IgnoreWarnings -ErrorAction Stop } catch { $script:DxgiAddTypeErr = $_.Exception.Message }
 
+# From here on the collector exits as soon as the IDE does, even if one of the
+# driver queries below never returns. A PowerShell event handler would not
+# run while the main thread is blocked, hence the threads in ParentWatch.
+# stdin is watched only when it is a pipe (the IDE's), not a console.
+try { [ParentWatch]::Start($ParentPid, [Console]::IsInputRedirected) } catch {}
+
 # ---- Which adapters are GPUs ----
 #
 # DXGI lists more than GPUs. Seen on real machines: the Basic Render Driver;
@@ -388,16 +434,19 @@ foreach ($c in $VideoControllers) {
 # here; the choice among look-alikes waits for the counters, per sample.
 $DxgiAdapters = @()
 $DxgiRowCount = 0
+$script:DxgiHasNvidia = $false
 $seenLuid = @{}
 try {
     foreach ($row in [DxgiEnum]::GetAdapters()) {
         $DxgiRowCount++
+        $vid  = [uint32]$row[1]
+        # Decides below whether NVML is loaded at all.
+        if ($vid -eq 0x10DE) { $script:DxgiHasNvidia = $true }
         $flags = [uint32]$row[5]
         if ($flags -band 2) { continue } # DXGI_ADAPTER_FLAG_SOFTWARE
         $luid = [long]$row[4]
         $high = [uint64](($luid -shr 32) -band 0xFFFFFFFF)
         $low  = [uint64]($luid -band 0xFFFFFFFF)
-        $vid  = [uint32]$row[1]
         $did  = [uint32]$row[6]
         $sub  = [uint32]$row[7]
         # Microsoft Basic Render Driver, also when a display-only adapter is
@@ -507,15 +556,18 @@ if ($DxgiRowCount -eq 0) {
     }
 }
 
-# nvidia-smi location
+# nvidia-smi at its install paths only, never through PATH, where any
+# user-writable folder could hold another nvidia-smi.exe: System32 (current
+# drivers), then the NVSMI folder (older drivers).
 $NvExe = $null
-$cmd = Get-Command nvidia-smi -ErrorAction SilentlyContinue
-if ($cmd) { $NvExe = $cmd.Source }
-elseif (Test-Path "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe") { $NvExe = "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe" }
-elseif (Test-Path "$env:SystemRoot\System32\nvidia-smi.exe") { $NvExe = "$env:SystemRoot\System32\nvidia-smi.exe" }
+foreach ($nvPath in @("$env:SystemRoot\System32\nvidia-smi.exe", "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe")) {
+    if (Test-Path -LiteralPath $nvPath -PathType Leaf) { $NvExe = $nvPath; break }
+}
 
+# NVML is loaded only when DXGI listed an NVIDIA adapter. Elsewhere there is
+# nothing for it to read, and nvml.dll is never loaded.
 $script:UseNvml = $false
-try { $script:UseNvml = [NvmlReader]::Start() } catch { $script:UseNvml = $false }
+if ($script:DxgiHasNvidia) { try { $script:UseNvml = [NvmlReader]::Start() } catch { $script:UseNvml = $false } }
 $script:NvSource = $(if ($script:UseNvml) { 'nvml' } else { 'nvidia-smi' })
 
 function Get-NvidiaRows {
@@ -828,7 +880,7 @@ if ($DebugDump) {
 if ($MinSleepMs -lt 0) { $MinSleepMs = 0 }
 
 # Emit one snapshot. Returns $false when the read end is gone, which is how the
-# collector notices that the extension host died without killing it:
+# collector notices that the IDE died without killing it:
 # $ErrorActionPreference is SilentlyContinue, so the broken-pipe IOException
 # would otherwise be swallowed and this process would run forever.
 function Write-Snapshot {
@@ -905,5 +957,5 @@ Get-Counter -Counter $paths -SampleInterval $intervalSec -MaxSamples ([int]::Max
 
 # Falling out of the pipeline means the query failed to open at all (no GPU
 # counters on this machine, or the performance counter service is unavailable).
-# Exit non-zero so the extension's backoff notices rather than assuming success.
+# Exit non-zero so the plugin's restart back-off notices rather than assuming success.
 exit 1
