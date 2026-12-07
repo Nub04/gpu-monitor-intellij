@@ -97,7 +97,10 @@ jobs:
           retention-days: 14
 
   # The Gradle tests. On Windows the helper built above is bundled, and
-  # RealHelperTest must start it through the plugin's own launch code.
+  # RealHelperTest must start it through the plugin's own launch code. On
+  # Windows on Arm only RealHelperTest runs, as plain JUnit: the IntelliJ
+  # Platform test task stops there because the IDE it downloads declares no
+  # aarch64 launcher.
   test:
     name: Test (${{ matrix.os }})
     needs: helper
@@ -106,11 +109,15 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            task: test
           - os: macos-latest
+            task: test
           - os: windows-latest
             rid: win-x64
+            task: test
           - os: windows-11-arm
             rid: win-arm64
+            task: realHelperTest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -133,7 +140,7 @@ jobs:
         shell: bash
         env:
           GPUMON_REQUIRE_HELPER_TEST: ${{ matrix.rid && '1' || '' }}
-        run: ./gradlew test --console=plain
+        run: ./gradlew ${{ matrix.task }} --console=plain
 
   # The plugin zip with both helpers, checked and uploaded with SHA256SUMS.
   package:

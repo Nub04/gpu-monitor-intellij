@@ -62,6 +62,26 @@ tasks.test {
     maxHeapSize = "256m"
 }
 
+// RealHelperTest as a plain JUnit run, outside the IntelliJ Platform test
+// task. That task stops on Windows on Arm because the IDE it downloads
+// declares no aarch64 launcher; the helper code it tests uses no IDE classes.
+// The Kotlin runtime is otherwise left out (the IDE provides it), so this
+// run gets its own copy.
+val realHelperTestRuntime: Configuration by configurations.creating
+dependencies {
+    realHelperTestRuntime("org.jetbrains.kotlin:kotlin-stdlib:2.5.0")
+}
+
+tasks.register<JavaExec>("realHelperTest") {
+    group = "verification"
+    description = "Starts a bundled gpumon.exe through the plugin's launch code (RealHelperTest)."
+    dependsOn(tasks.named("testClasses"))
+    classpath = sourceSets["test"].runtimeClasspath + realHelperTestRuntime
+    mainClass.set("org.junit.runner.JUnitCore")
+    args("com.nubaid.gpumonitor.RealHelperTest")
+    maxHeapSize = "256m"
+}
+
 // ---------- The bundled helper, gpumon.exe ----------
 //
 // Prebuilt helpers are picked up from helpers/<rid>/gpumon.exe, or from

@@ -18,7 +18,7 @@
 - Engine names in the dashboard are escaped before they are shown.
 - The Gradle wrapper checks the SHA-256 of the Gradle distribution it downloads.
 - Licensed under the Apache License 2.0 (`LICENSE`, also in the plugin jar).
-- CI builds and tests the helper on Windows x64 and Windows on Arm, runs the tests on Linux, macOS and both Windows types, and builds the zip.
+- CI builds and smoke-tests the helper on Windows x64 and Windows on Arm, runs the tests on Linux, macOS and Windows x64, starts the helper through the plugin's launch code on both Windows types, and builds the zip.
 
 ## 0.1.4
 

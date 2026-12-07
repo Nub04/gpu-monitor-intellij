@@ -52,7 +52,7 @@ CLI: `./gradlew --no-daemon test buildPlugin`
 
 `CollectorWindowsTest` runs the real PowerShell collector and replays the adapter fixtures in `src/test/resources/adapters` through it when Windows PowerShell is available, on Windows or from WSL; elsewhere it is skipped. Its start-up hang tests wait up to 30 s each.
 
-To bundle helpers in a local build, put them at `helpers/win-x64/gpumon.exe` and `helpers/win-arm64/gpumon.exe` (or pass `-PgpumonHelpers=<folder>`). Without them the build works and the plugin uses the PowerShell collector. `RealHelperTest` starts a bundled helper through the plugin's launch code on Windows or from WSL. CI (`.github/workflows/ci.yml`) builds both helpers from `collector/` and the release zip.
+To bundle helpers in a local build, put them at `helpers/win-x64/gpumon.exe` and `helpers/win-arm64/gpumon.exe` (or pass `-PgpumonHelpers=<folder>`). Without them the build works and the plugin uses the PowerShell collector. `RealHelperTest` starts a bundled helper through the plugin's launch code on Windows or from WSL; `./gradlew realHelperTest` runs it alone as plain JUnit, which is how CI runs it on Windows on Arm, where the IntelliJ Platform test task does not start. CI (`.github/workflows/ci.yml`) builds both helpers from `collector/` and the release zip.
 
 Output: `build/distributions/gpu-monitor-<version>.zip`
 
