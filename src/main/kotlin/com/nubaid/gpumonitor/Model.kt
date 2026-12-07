@@ -21,7 +21,18 @@ data class GpuAdapter(
     val source: String? = null,
     /** The adapter's LUID as the Windows collector keys it ("high_low", hex); null elsewhere. */
     val luid: String? = null,
-)
+    /**
+     * Why there are no NVIDIA sensor values: [SENSORS_ASLEEP] (the GPU sleeps and
+     * nvidia-smi is not run, so it is not woken) or [SENSORS_PAUSED] (awake but idle,
+     * nvidia-smi paused so it can sleep). Null when sensors are read or do not apply.
+     */
+    val sensors: String? = null,
+) {
+    companion object {
+        const val SENSORS_ASLEEP = "asleep"
+        const val SENSORS_PAUSED = "paused"
+    }
+}
 
 data class GpuProcessInfo(
     val pid: Int = 0,

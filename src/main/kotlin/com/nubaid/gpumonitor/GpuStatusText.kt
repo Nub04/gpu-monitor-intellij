@@ -9,6 +9,8 @@ internal object GpuStatusText {
     const val NO_GPU_LABEL = "GPU: none found"
     const val READ_ERROR_LABEL = "GPU: n/a (could not read adapters)"
     const val READ_ERROR_DETAIL = "The collector could not read the list of display adapters."
+    const val ASLEEP_DETAIL = "Asleep: sensors are not read, so the GPU is not woken."
+    const val PAUSED_DETAIL = "Idle: sensors are paused so the GPU can sleep."
     const val NO_GPU_DETAIL =
         "No GPU found. Software and virtual display adapters (Basic Display, Remote Display, Hyper-V Video) are not listed."
 
@@ -35,10 +37,35 @@ internal object GpuStatusText {
         if (snap.adapters.isEmpty()) return "GPU: n/a"
         return snap.adapters.joinToString(" · ") { a ->
             buildString {
-                append(shortLabel(a)).append(' ').append(a.util.toInt()).append('%')
-                a.tempC?.let { append(' ').append(it.toInt()).append('°') }
+                append(shortLabel(a)).append(' ')
+                if (a.sensors == GpuAdapter.SENSORS_ASLEEP) {
+                    append("asleep")
+                } else {
+                    append(a.util.toInt()).append('%')
+                    a.tempC?.let { append(' ').append(it.toInt()).append('°') }
+                }
             }
         }
+    }
+
+    /** Why an NVIDIA GPU shows no sensor values, or null. */
+    fun sensorNote(a: GpuAdapter): String? = when (a.sensors) {
+        GpuAdapter.SENSORS_ASLEEP -> ASLEEP_DETAIL
+        GpuAdapter.SENSORS_PAUSED -> PAUSED_DETAIL
+        else -> null
+    }
+
+    /**
+     * The dashboard's engine line: the five busiest engines, or "" for none.
+     * Engine names come from the GPU counters' instance names, so they are
+     * sanitised like adapter names before they go into the `<html>` label.
+     */
+    fun engines(a: GpuAdapter): String {
+        val eng = a.engines.entries.sortedByDescending { it.value }.take(5)
+        if (eng.isEmpty()) return ""
+        return "<html><small>" +
+            eng.joinToString(" &nbsp; ") { "${safeText(it.key)}: ${String.format("%.1f%%", it.value)}" } +
+            "</small></html>"
     }
 
     fun tooltip(snap: GpuSnapshot): String = buildString {
@@ -51,6 +78,7 @@ internal object GpuStatusText {
             append("<b>").append(safeText(a.name)).append("</b> (")
                 .append(if (a.integrated) "integrated" else "discrete").append(")<br>")
             append("Utilization: ").append(a.util).append("%<br>")
+            sensorNote(a)?.let { append(it).append("<br>") }
             a.memUsedMB?.let {
                 append("VRAM: ").append(it.toInt()).append(" MB")
                 a.memTotalMB?.let { t -> append(" / ").append(t.toInt()).append(" MB") }

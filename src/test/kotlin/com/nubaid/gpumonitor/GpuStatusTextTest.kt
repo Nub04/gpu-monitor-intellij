@@ -64,4 +64,46 @@ class GpuStatusTextTest {
         val snap = GpuSnapshot(platform = "windows", adapters = listOf(GpuAdapter(name = "<b>x</b>")))
         assertFalse(GpuStatusText.tooltip(snap).contains("<b>x"))
     }
+
+    @Test
+    fun `engine names are sanitised in the dashboard`() {
+        // Engine names come from the GPU counters' instance names; the
+        // dashboard puts them into an <html> label.
+        val a = GpuAdapter(engines = mapOf("<img src=x>" to 50.0, "3d" to 10.0))
+        val html = GpuStatusText.engines(a)
+        assertFalse(html, html.contains("<img"))
+        assertTrue(html, html.startsWith("<html>"))
+        // The number is formatted for the user's locale.
+        assertTrue(html, html.contains("3d: 10"))
+    }
+
+    @Test
+    fun `no engines give no engine line`() {
+        assertEquals("", GpuStatusText.engines(GpuAdapter()))
+    }
+
+    @Test
+    fun `a sleeping NVIDIA GPU says so instead of showing sensor values`() {
+        val snap = GpuSnapshot(
+            ts = 1, platform = "windows",
+            adapters = listOf(
+                GpuAdapter(id = 0, name = "iGPU", vendor = "intel", integrated = true, util = 3.0),
+                GpuAdapter(id = 1, name = "dGPU", vendor = "nvidia", util = 0.0, sensors = GpuAdapter.SENSORS_ASLEEP),
+            ),
+        )
+        assertEquals("iGPU 3% · dGPU asleep", GpuStatusText.label(snap))
+        val tip = GpuStatusText.tooltip(snap)
+        assertTrue(tip, tip.contains("Asleep"))
+        assertEquals(GpuStatusText.ASLEEP_DETAIL, GpuStatusText.sensorNote(snap.adapters[1]))
+    }
+
+    @Test
+    fun `paused sensors are explained but the label keeps the load`() {
+        val a = GpuAdapter(name = "dGPU", vendor = "nvidia", util = 0.0, sensors = GpuAdapter.SENSORS_PAUSED)
+        val snap = GpuSnapshot(ts = 1, platform = "windows", adapters = listOf(a))
+        assertEquals("dGPU 0%", GpuStatusText.label(snap))
+        assertTrue(GpuStatusText.tooltip(snap).contains(GpuStatusText.PAUSED_DETAIL))
+        assertEquals(GpuStatusText.PAUSED_DETAIL, GpuStatusText.sensorNote(a))
+        assertEquals(null, GpuStatusText.sensorNote(GpuAdapter()))
+    }
 }

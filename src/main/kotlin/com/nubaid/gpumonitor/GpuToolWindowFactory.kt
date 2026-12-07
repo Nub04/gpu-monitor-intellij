@@ -39,9 +39,6 @@ class GpuToolWindowFactory : ToolWindowFactory, DumbAware {
     }
 }
 
-private fun fmt(v: Double?, suffix: String = "", digits: Int = 0): String =
-    v?.let { String.format("%.${digits}f%s", it, suffix) } ?: "—"
-
 /**
  * Adapter/process names come from hardware descriptors and the OS process list, not
  * from this plugin. Swing's JLabel/JTable cell renderers treat any string starting with
@@ -160,14 +157,13 @@ class GpuCard : JPanel() {
             a.memClockMHz?.let { append("Mem <b>${it.toInt()} MHz</b> &nbsp; ") }
             a.fanPct?.let { append("Fan <b>${it.toInt()}%</b> &nbsp; ") }
             a.memUtil?.let { append("Mem bus <b>${it.toInt()}%</b>") }
+            GpuStatusText.sensorNote(a)?.let { append(it) }
         }
         chips.text = "<html>$chipBody</html>"
         chips.isVisible = chipBody.isNotEmpty()
 
-        val eng = a.engines.entries.sortedByDescending { it.value }.take(5)
-        engines.text = if (eng.isEmpty()) "" else
-            "<html><small>" + eng.joinToString(" &nbsp; ") { "${it.key}: ${fmt(it.value, "%", 1)}" } + "</small></html>"
-        engines.isVisible = eng.isNotEmpty()
+        engines.text = GpuStatusText.engines(a)
+        engines.isVisible = engines.text.isNotEmpty()
     }
 }
 
