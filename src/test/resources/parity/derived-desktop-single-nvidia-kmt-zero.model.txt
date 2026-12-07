@@ -1,0 +1,2 @@
+state: listed
+0_e8f1 | NVIDIA GeForce RTX 4070 | nvidia | discrete | total 11994 | used 1192 | shared 57

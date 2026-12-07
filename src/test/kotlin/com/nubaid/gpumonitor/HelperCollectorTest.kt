@@ -66,14 +66,21 @@ class HelperCollectorTest {
 
     private val logged: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
-    private fun collector(b: HelperCollector.Bundle?, firstLineTimeoutMs: Long = 10_000) = HelperCollector(
+    private fun collector(
+        b: HelperCollector.Bundle?,
+        firstLineTimeoutMs: Long = 10_000,
+        readingLimitMs: Long = 10_000,
+        nvidiaSmi: (onSpawn: (Long) -> Unit) -> NvidiaSmiReader? = { null },
+    ) = HelperCollector(
         bundle = b,
         folderRoot = root,
         lockOptions = PrivateCopy.openOptions(),
         environment = ChildEnvironment::clean,
         intervalMs = 2000,
         firstLineTimeoutMs = firstLineTimeoutMs,
+        readingLimitMs = readingLimitMs,
         log = { logged += it },
+        nvidiaSmi = nvidiaSmi,
     )
 
     private class Sink {
@@ -182,7 +189,7 @@ class HelperCollectorTest {
         assertNotNull(c.start(s))
         assertTrue(s.noSnapshot.await(5, TimeUnit.SECONDS))
         assertEquals(0, s.exitedCalls.get())
-        assertTrue(c.unusable!!, c.unusable!!.contains("before its first snapshot"))
+        assertTrue(c.unusable!!, c.unusable!!.contains("exited before its first counter reading (exit code 3)"))
         File(marks, "args").delete()
         assertNull(c.start(Sink()))
         Thread.sleep(200)
@@ -202,7 +209,7 @@ class HelperCollectorTest {
     }
 
     @Test
-    fun `a helper that exits after its first snapshot is restarted like any collector`() {
+    fun `a helper that exits after its first counter reading is restarted like any collector`() {
         val c = collector(bundle(fake(then = "exit 1")))
         val s = Sink()
         c.start(s)!!
@@ -210,6 +217,63 @@ class HelperCollectorTest {
         assertEquals(1L, s.noSnapshot.count)
         assertNull(c.unusable)
         c.dispose()
+    }
+
+    @Test
+    fun `a helper that exits after its counter-free first line gives way to PowerShell, not a restart`() {
+        // As gpumon does on a machine where it cannot read GPU counters at all.
+        val c = collector(bundle(fake(out = listOf(lines[0]), then = "exit 1")))
+        val s = Sink()
+        assertNotNull(c.start(s))
+        assertTrue(s.noSnapshot.await(5, TimeUnit.SECONDS))
+        assertEquals(0, s.exitedCalls.get())
+        assertTrue(c.unusable!!, c.unusable!!.contains("exited before its first counter reading (exit code 1)"))
+        assertNull(c.start(Sink()))
+        c.dispose()
+    }
+
+    @Test
+    fun `a helper stuck after its first line is ended at the counter-reading limit and gives way to PowerShell`() {
+        val c = collector(bundle(fake(out = listOf(lines[0]), then = "exec sleep 30")), firstLineTimeoutMs = 400, readingLimitMs = 600)
+        val s = Sink()
+        val run = c.start(s)!!
+        assertTrue(s.noSnapshot.await(8, TimeUnit.SECONDS))
+        assertFalse(run.process.isAlive)
+        assertEquals(0, s.exitedCalls.get())
+        assertEquals("gpumon.exe sent no counter reading within 1 s and was ended", c.unusable)
+        c.dispose()
+    }
+
+    @Test
+    fun `a helper that prints its first counter reading is not ended by the limits`() {
+        val c = collector(bundle(fake()), firstLineTimeoutMs = 300, readingLimitMs = 300)
+        val s = Sink()
+        val run = c.start(s)!!
+        try {
+            assertTrue(s.waitFor(1))
+            Thread.sleep(1200)
+            assertTrue(run.process.isAlive)
+            assertNull(c.unusable)
+        } finally {
+            run.close()
+            c.dispose()
+        }
+    }
+
+    @Test
+    fun `messages for the helper sent before it is running are delivered, in order`() {
+        // nvidia-smi can start, and ask for a guard, before the helper's process is known.
+        val c = collector(bundle(fake()), nvidiaSmi = { onSpawn -> onSpawn(4242); onSpawn(4343); null })
+        val s = Sink()
+        val run = c.start(s)!!
+        try {
+            assertTrue(waitForFile(File(marks, "stdin")))
+            Thread.sleep(300)
+            assertEquals(listOf("guard 4242", "guard 4343"), File(marks, "stdin").readLines().take(2))
+        } finally {
+            run.close()
+            c.dispose()
+        }
     }
 
     @Test
@@ -294,7 +358,7 @@ class HelperCollectorTest {
     }
 
     @Test
-    fun `when the helper exits before its first snapshot PowerShell starts in the same launch`() {
+    fun `when the helper exits before its first counter reading PowerShell starts in the same launch`() {
         val ps = FakePowerShell()
         val w = WindowsCollector(collector(bundle(fake(out = emptyList(), then = "exit 2"))), ps::launch) { logged += it }
         val exits = AtomicInteger()
@@ -303,7 +367,7 @@ class HelperCollectorTest {
         assertEquals(0, exits.get())
         h.close()
         assertEquals(1, ps.closed.get())
-        assertTrue(logged.toString(), logged.any { it.contains("PowerShell") && it.contains("before its first snapshot") })
+        assertTrue(logged.toString(), logged.any { it.contains("PowerShell") && it.contains("exited before its first counter reading") })
         // The next launch goes straight to PowerShell and logs nothing new.
         val n = logged.size
         w.launch({}, { false }, {})!!.close()

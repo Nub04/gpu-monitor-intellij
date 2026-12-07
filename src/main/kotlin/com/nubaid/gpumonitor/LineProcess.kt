@@ -127,6 +127,12 @@ internal class LineProcess(
         }
     }
 
+    /**
+     * End the child as a crash would: [onExit] still fires, unlike after
+     * [stop]. For limits that a caller enforces itself.
+     */
+    fun kill() = terminate(2000)
+
     private fun terminate(graceMs: Long) {
         runCatching { process.destroy() }
         runCatching {

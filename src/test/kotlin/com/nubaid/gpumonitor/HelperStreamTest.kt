@@ -30,7 +30,7 @@ class HelperStreamTest {
         val (s, out) = play("recorded-host-laptop.jsonl")
         // Eight lines: the counter-free one, six snapshots and one diag line.
         assertEquals(6, out.size)
-        assertTrue(s.sawSnapshot)
+        assertTrue(s.working)
     }
 
     @Test
@@ -103,21 +103,39 @@ class HelperStreamTest {
     @Test
     fun `a machine without a GPU says none found`() {
         val (s, out) = play("derived-runner-no-gpu.jsonl")
-        assertTrue(s.sawSnapshot)
-        assertEquals(GpuStatusText.NO_GPU_LABEL, GpuStatusText.label(out.last()))
+        assertTrue(s.working)
+        assertEquals(2, out.size)
+        for (snap in out) assertEquals(GpuStatusText.NO_GPU_LABEL, GpuStatusText.label(snap))
     }
 
     @Test
     fun `DXGI listing nothing at all is reported as could not read adapters`() {
         val out = play("derived-dxgi-failed.jsonl").second
-        assertEquals(GpuStatusText.READ_ERROR_LABEL, GpuStatusText.label(out.last()))
+        // On every snapshot, the first included: it is held until the diag line says why it is empty.
+        assertEquals(2, out.size)
+        for (snap in out) assertEquals(GpuStatusText.READ_ERROR_LABEL, GpuStatusText.label(snap))
     }
 
     @Test
-    fun `the first line with an adapter list counts as the first snapshot, even an empty one`() {
+    fun `an empty snapshot is not held back when no diag line follows`() {
+        // Counters open but naming no LUID: gpumon prints no diag line.
         val s = HelperStream(nvidia = null)
-        assertNull(s.accept(lines("derived-runner-no-gpu.jsonl").first()))
-        assertTrue(s.sawSnapshot)
+        val empty = lines("derived-runner-no-gpu.jsonl")[1]
+        assertNull(s.accept(lines("derived-runner-no-gpu.jsonl")[0]))
+        assertNull(s.accept(empty))
+        val next = s.accept(empty)
+        assertEquals(GpuStatusText.NO_GPU_LABEL, GpuStatusText.label(next!!))
+    }
+
+    @Test
+    fun `the helper counts as working from its second adapter line, the first with counter data`() {
+        val s = HelperStream(nvidia = null)
+        val l = lines("derived-runner-no-gpu.jsonl")
+        assertNull(s.accept(l[0]))
+        assertEquals(1, s.snapshots)
+        assertFalse(s.working)
+        s.accept(l[1])
+        assertTrue(s.working)
     }
 
     @Test
@@ -126,7 +144,7 @@ class HelperStreamTest {
         for (l in listOf("", "garbage", "[1,2]", """{"killed":5,"error":null}""", """{"adapters":{"id":0}}""")) {
             assertNull(l, s.accept(l))
         }
-        assertFalse(s.sawSnapshot)
+        assertEquals(0, s.snapshots)
     }
 
     @Test
@@ -146,9 +164,22 @@ class HelperStreamTest {
             """"memUsedMB":null,"memSharedMB":null,"memTotalMB":null,"memSharedTotalMB":null,"power":null,"top":null}"""
 
     @Test
-    fun `two identical discrete GPUs the counters do not know are both listed`() {
-        val r = HelperJson.parseLine(line(adapter(0, "Card", false, "0x1", "null"), adapter(1, "Card", false, "0x2", "null"))) as HelperJson.Reading
-        assertEquals(listOf("0_1", "0_2"), HelperJson.toSnapshot(r, false).adapters.map { it.luid })
+    fun `same-named rows the counters do not know are listed once, the first`() {
+        // Windows Sandbox on an NVIDIA-only host: the GPU, then its display-only and
+        // Remote Display copies, and no counters for any of them. Two identical GPUs
+        // without counters look the same and are listed once too (HelperParityTest).
+        val r = HelperJson.parseLine(
+            line(adapter(0, "Card", false, "0x1", "null"), adapter(1, "Card", false, "0x2", "null"), adapter(2, "Card", false, "0x3", "null")),
+        ) as HelperJson.Reading
+        assertEquals(listOf("0_1"), HelperJson.toSnapshot(r, false).adapters.map { it.luid })
+    }
+
+    @Test
+    fun `when the counters know any adapter, only those they know are listed`() {
+        val r = HelperJson.parseLine(
+            line(adapter(0, "Card", false, "0x1", "0"), adapter(1, "Card", false, "0x2", "null"), adapter(2, "Other", false, "0x3", "null")),
+        ) as HelperJson.Reading
+        assertEquals(listOf("0_1"), HelperJson.toSnapshot(r, false).adapters.map { it.luid })
     }
 
     @Test

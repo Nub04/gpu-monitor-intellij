@@ -3,6 +3,11 @@ package com.nubaid.gpumonitor
 import java.io.InputStream
 import java.nio.file.OpenOption
 import java.nio.file.Path
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** Which bundled helper suits this IDE, by the JVM's CPU type. */
 internal object HelperRid {
@@ -42,10 +47,15 @@ internal object ChildEnvironment {
  *   without the variables [ChildEnvironment] removes. Process detail is then
  *   switched over stdin (`processes 0|1`) without a restart, and the helper
  *   exits when stdin closes, which is how it is stopped.
+ * - It counts as working from its first snapshot with counter data, the
+ *   line after its counter-free first one. Until then [HelperWatchdog]
+ *   limits apply: [firstLineTimeoutMs] for the first line, then
+ *   [readingLimitMs] more for the counter reading.
  * - A helper that is missing, fails its check, cannot be copied or started,
- *   or exits before its first snapshot is not used again this session
- *   ([unusable] says why); the caller runs the PowerShell collector instead.
- *   One that exits later is restarted with back-off like any collector.
+ *   or ends or stalls before it works is not used again this session
+ *   ([unusable] says why); the caller runs the PowerShell collector instead,
+ *   in the same launch. One that exits after it worked is restarted with
+ *   back-off like any collector.
  *
  * Platform-free so it can be tested with a stand-in program.
  */
@@ -61,6 +71,9 @@ internal class HelperCollector(
     private val eco: Boolean = true,
     /** nvidia-smi for one run, told how to report each process it starts; null without NVIDIA sensors. */
     private val nvidiaSmi: (onSpawn: (Long) -> Unit) -> NvidiaSmiReader? = { null },
+    private val readingLimitMs: Long = readingLimitMs(intervalMs),
+    private val scheduler: ScheduledExecutorService = defaultScheduler,
+    private val clock: () -> Long = Monotonic::millis,
 ) {
     /** The helper for this CPU: its rid, compiled-in SHA-256 and bytes in the plugin. */
     class Bundle(val rid: String, val sha256: String, val open: () -> InputStream?)
@@ -128,18 +141,34 @@ internal class HelperCollector(
         val checked = c.check()
         val lock = checked.lock ?: return giveUp("gpumon.exe failed its check: ${checked.problem}")
 
-        var lp: LineProcess? = null
-        var smi: NvidiaSmiReader? = null
-        val released = java.util.concurrent.atomic.AtomicBoolean(false)
+        // Lines for the helper's stdin, kept until its process is known: the
+        // reader thread can handle the first lines, and nvidia-smi can start,
+        // before the LineProcess constructor has returned.
+        val outbox = Outbox()
+        val lpRef = AtomicReference<LineProcess?>()
+        val limit = AtomicReference<String?>()
+        val released = AtomicBoolean(false)
+        val smiRef = AtomicReference<NvidiaSmiReader?>()
         val release = {
             if (released.compareAndSet(false, true)) {
-                runCatching { smi?.close() }
+                runCatching { smiRef.get()?.close() }
                 runCatching { lock.close() }
             }
         }
         // gpumon ends the nvidia-smi it is told about when its own stdin closes.
-        smi = runCatching { nvidiaSmi { pid -> lp?.send("guard $pid") } }.getOrNull()
-        val stream = HelperStream(smi?.let { NvidiaSensors(it, intervalMs, log) }, log = log)
+        val smi = runCatching { nvidiaSmi { pid -> outbox.send("guard $pid") } }.getOrNull()
+        smiRef.set(smi)
+        val stream = HelperStream(smi?.let { NvidiaSensors(it, intervalMs, log) }, clock = clock, log = log)
+        val watchdog = HelperWatchdog(
+            firstMs = firstLineTimeoutMs,
+            readingMs = readingLimitMs,
+            clock = clock,
+            schedule = { ms, task -> scheduler.schedule(task, ms, TimeUnit.MILLISECONDS).let { f -> AutoCloseable { f.cancel(false) } } },
+            log = log,
+        ) { reason ->
+            limit.set(reason)
+            lpRef.get()?.kill()
+        }
         var sentProcesses = wantsProcesses()
         val command = buildList {
             add(c.file.toString())
@@ -148,38 +177,48 @@ internal class HelperCollector(
             if (sentProcesses) add("--processes")
             if (eco) add("--eco")
         }
-        lp = try {
+        watchdog.started()
+        val lp = try {
             LineProcess(
                 command,
                 "GpuMonitor-gpumon",
                 onLine = { line ->
+                    val before = stream.snapshots
                     val snap = stream.accept(line)
+                    if (before == 0 && stream.snapshots >= 1) watchdog.firstSnapshot()
+                    if (before < 2 && stream.working) watchdog.working()
                     val want = runCatching { wantsProcesses() }.getOrDefault(false)
                     if (want != sentProcesses) {
-                        lp?.let { sentProcesses = want; it.send("processes ${if (want) 1 else 0}") }
+                        sentProcesses = want
+                        outbox.send("processes ${if (want) 1 else 0}")
                     }
                     snap?.let(publish)
                 },
                 onExit = { lived ->
+                    watchdog.ended()
                     release()
-                    if (stream.sawSnapshot) {
+                    if (stream.working) {
                         exited(lived)
                     } else {
-                        val code = runCatching { lp?.process?.exitValue() }.getOrNull()
-                        unusable = "gpumon.exe exited before its first snapshot (exit code ${code ?: "unknown"})"
+                        val code = runCatching { lpRef.get()?.process?.exitValue() }.getOrNull()
+                        unusable = "gpumon.exe " + (limit.get() ?: "exited before its first counter reading (exit code ${code ?: "unknown"})")
                         noSnapshot()
                     }
                 },
-                firstLineTimeoutMs = firstLineTimeoutMs,
                 directory = c.dir.toFile(),
                 environment = environment,
                 stopByClosingStdin = true,
             )
         } catch (e: Exception) {
+            watchdog.ended()
             release()
             return giveUp("gpumon.exe could not be started ($e)")
         }
-        return Run(command, lp, { runCatching { smi?.close() } }, release)
+        lpRef.set(lp)
+        outbox.attach(lp::send)
+        // A limit reached while the constructor ran found no process to end.
+        if (limit.get() != null) lp.kill()
+        return Run(command, lp, { watchdog.ended(); runCatching { smi?.close() } }, release)
     }
 
     /** Remove the private copy. Call after every run has been closed. */
@@ -192,6 +231,40 @@ internal class HelperCollector(
 
     companion object {
         const val PREFIX = "gpu-monitor-helper-"
+
+        /** How long after its first line the helper may take to send a counter reading: 30 s, or two intervals if longer. */
+        fun readingLimitMs(intervalMs: Long): Long = maxOf(30_000L, 2 * intervalMs)
+
+        /** For tests and other callers without the IDE's scheduler. */
+        private val defaultScheduler: ScheduledExecutorService by lazy {
+            Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "GpuMonitor-helper-limits").apply { isDaemon = true } }
+        }
+    }
+}
+
+/**
+ * Lines for a child's stdin, held until the child is known and then passed
+ * on in order. Sends and the hand-over happen under one lock, so the reader
+ * thread and nvidia-smi's thread see the child that the starting thread set.
+ */
+internal class Outbox {
+    private val lock = Any()
+    private var target: ((String) -> Unit)? = null
+    private val pending = ArrayList<String>()
+
+    fun send(line: String) = synchronized(lock) {
+        val t = target
+        if (t != null) t(line) else if (pending.size < MAX_PENDING) pending += line
+    }
+
+    fun attach(t: (String) -> Unit) = synchronized(lock) {
+        for (line in pending) t(line)
+        pending.clear()
+        target = t
+    }
+
+    private companion object {
+        const val MAX_PENDING = 64
     }
 }
 

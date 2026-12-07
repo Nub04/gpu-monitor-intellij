@@ -27,8 +27,17 @@ internal object HelperJson {
 
     class Adapter(val model: GpuAdapter, val live: Boolean, val power: String?)
 
-    /** One snapshot. [counters] is false for the counter-free first line and on a machine without GPU counters. */
-    class Reading(val ts: Long, val counters: Boolean, val adapters: List<Adapter>, val processes: List<GpuProcessInfo>) : Line
+    /**
+     * One snapshot. [counters] is false for the counter-free first line and on
+     * a machine without GPU counters. [onBattery] is null when not known.
+     */
+    class Reading(
+        val ts: Long,
+        val counters: Boolean,
+        val adapters: List<Adapter>,
+        val processes: List<GpuProcessInfo>,
+        val onBattery: Boolean? = null,
+    ) : Line
 
     /** gpumon's adapter-mapping report: how many adapters DXGI listed, hidden ones included. */
     class Diag(val dxgiCount: Int, val text: String) : Line
@@ -47,6 +56,7 @@ internal object HelperJson {
                 adapters = o.getAsJsonArray("adapters").filter { it.isJsonObject }.map { adapter(it.asJsonObject) },
                 processes = (o.get("processes")?.takeIf { it.isJsonArray }?.asJsonArray ?: emptyList<JsonElement>())
                     .filter { it.isJsonObject }.map { process(it.asJsonObject) },
+                onBattery = o.get("onBattery")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean,
             )
             else -> null
         }
@@ -99,20 +109,26 @@ internal object HelperJson {
     }
 
     /**
-     * The adapters to list. gpumon hides a second registration of a GPU (a USB
-     * display adapter or Remote Display listed under the iGPU's name) once its
-     * counters show which one is real. When the counters know none of them,
-     * as on the counter-free first line, on a machine without GPU counters or
-     * in Windows Sandbox, every copy is still there. An integrated GPU is never
-     * fitted twice, so integrated rows that share a name are listed once: the
-     * ones the counters know, or else the first. The PowerShell collector
-     * applies the same rule when nothing better tells the copies apart.
+     * The adapters to list, as the PowerShell collector chooses them when the
+     * kernel's adapter type is not known (gpumon does not report it).
+     *
+     * DXGI also lists copies of a GPU: a display-only adapter, Remote Display
+     * in Windows Sandbox or a USB display adapter, each under the name of the
+     * GPU that renders for it. A copy has no engines and no memory of its
+     * own, so the GPU counters never name it.
+     * - When the counters name any listed adapter, only the adapters they
+     *   name are listed. gpumon already hides a copy the counters do not
+     *   name next to a same-named adapter they do; this also drops one whose
+     *   name differs slightly.
+     * - When they name none (Windows Sandbox, a machine without GPU counters),
+     *   rows that share a name are listed once, the first in DXGI order. In
+     *   Windows Sandbox that is the GPU itself; two identical GPUs without
+     *   counters are listed once (see HelperParityTest for both cases).
      */
-    fun listed(adapters: List<Adapter>): List<Adapter> = adapters.filter { a ->
-        if (!a.model.integrated) return@filter true
-        val twins = adapters.filter { it.model.integrated && it.model.name == a.model.name }
-        if (twins.size == 1) return@filter true
-        if (twins.any { it.live }) a.live else twins.first() === a
+    fun listed(adapters: List<Adapter>): List<Adapter> {
+        if (adapters.any { it.live }) return adapters.filter { it.live }
+        val names = HashSet<String>()
+        return adapters.filter { names.add(it.model.name) }
     }
 
     /**
@@ -139,40 +155,72 @@ internal object HelperJson {
  */
 internal class HelperStream(
     private val nvidia: NvidiaSensors?,
-    private val clock: () -> Long = System::currentTimeMillis,
+    private val clock: () -> Long = Monotonic::millis,
     private val log: (String) -> Unit = {},
 ) {
-    /** Set by the first line that carries an adapter list, also an empty one. */
+    /**
+     * Adapter lines so far, counted up to 2. The first is the counter-free
+     * line gpumon prints before it reads any counter; the second is the first
+     * with counter data, and from then on the helper counts as working.
+     */
     @Volatile
-    var sawSnapshot = false
+    var snapshots = 0
         private set
 
-    private var dxgiListedNothing = false
+    val working: Boolean get() = snapshots >= 2
+
+    /** How many adapters DXGI listed, hidden ones included, from the latest diag line; null before the first. */
+    private var dxgiCount: Int? = null
+    private var held: HelperJson.Reading? = null
+    private var holdTried = false
     private var diagLogged = false
 
-    /** The snapshot to publish for [line], or null. */
+    /**
+     * The snapshot to publish for [line], or null.
+     *
+     * An empty adapter list means "none found" or "could not read adapters"
+     * depending on whether DXGI listed anything, which only the diag line
+     * says, and gpumon prints it after the first snapshot with counters. An
+     * empty snapshot that comes before any diag line is therefore held until
+     * the next line: published with the diag's answer, or dropped for the
+     * next snapshot. Only the first is held: without a GPU counter that names
+     * a LUID gpumon prints no diag line, and an empty list then counts as
+     * "none found".
+     */
     fun accept(line: String): GpuSnapshot? {
         when (val l = HelperJson.parseLine(line)) {
             is HelperJson.Diag -> {
-                dxgiListedNothing = l.dxgiCount == 0
+                if (l.dxgiCount >= 0) dxgiCount = l.dxgiCount
                 if (!diagLogged) {
                     diagLogged = true
                     log("gpumon adapter mapping: ${oneLine(l.text)}")
                 }
-                return null
+                val h = held ?: return null
+                held = null
+                return snapshot(h)
             }
             is HelperJson.Reading -> {
-                val first = !sawSnapshot
-                sawSnapshot = true
+                val first = snapshots == 0
+                if (snapshots < 2) snapshots++
                 // The first line comes before the counters are open: adapters and
                 // power states only, no readings, so nothing is shown from it.
-                if (first && !l.counters) return null
-                val listed = HelperJson.listed(l.adapters)
-                val models = nvidia?.apply(listed.map { it.model }, listed.map { it.power }, clock()) ?: listed.map { it.model }
-                return HelperJson.toSnapshot(l, dxgiListedNothing, models)
+                if (first) return null
+                held = null
+                if (!holdTried && dxgiCount == null && l.counters && HelperJson.listed(l.adapters).isEmpty()) {
+                    holdTried = true
+                    held = l
+                    return null
+                }
+                return snapshot(l)
             }
             null -> return null
         }
+    }
+
+    private fun snapshot(r: HelperJson.Reading): GpuSnapshot {
+        val listed = HelperJson.listed(r.adapters)
+        val models = nvidia?.apply(listed.map { it.model }, listed.map { it.power }, clock(), r.onBattery) ?: listed.map { it.model }
+        return HelperJson.toSnapshot(r, dxgiCount == 0, models)
     }
 
     private fun oneLine(s: String): String = s.replace(Regex("[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+"), " ")

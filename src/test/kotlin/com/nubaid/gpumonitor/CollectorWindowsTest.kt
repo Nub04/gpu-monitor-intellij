@@ -146,6 +146,31 @@ class CollectorWindowsTest {
     private val arc = "Intel(R) Arc(TM) Graphics"
     private val rtx = "NVIDIA GeForce RTX Laptop GPU"
 
+    /** NVIDIA figures off: they would come from the machine running the test, not from the fixture. */
+    private val noNvidia = listOf(
+        "function Get-NvidiaRows {" to "function Get-NvidiaRows { return",
+        "try { \$script:UseNvml = [NvmlReader]::Start() }" to "try { \$script:UseNvml = \$false }",
+    )
+
+    /**
+     * The PowerShell side of HelperParityTest: each case's model, as this
+     * script gives it, is the one recorded in src/test/resources/parity
+     * (written there with GPUMON_WRITE_PARITY=1).
+     */
+    @Test
+    fun `every parity case gives its recorded model`() {
+        assumeTrue("Windows PowerShell not available", powershell != null)
+        val write = System.getenv("GPUMON_WRITE_PARITY") == "1"
+        val wrong = mutableListOf<String>()
+        for (c in Parity.cases) {
+            val got = Parity.summary(replay(c.fixture, noDxgi = c.noDxgi, noWmi = c.noWmi, extra = noNvidia))
+            val f = Parity.file(c, "model.txt")
+            if (write) f.also { it.parentFile.mkdirs() }.writeText(got + "\n")
+            if (!f.isFile || f.readText().trim() != got) wrong += "${c.name}:\n$got"
+        }
+        assertTrue(wrong.joinToString("\n\n"), wrong.isEmpty())
+    }
+
     @Test(timeout = 120_000)
     fun `Windows Sandbox lists its two GPU-PV adapters once each`() {
         // 0.1.3 listed four here: the two GPU-PV render adapters, plus a
