@@ -116,6 +116,22 @@ tasks.register<JavaExec>("realHelperTest") {
     maxHeapSize = "256m"
 }
 
+// The simulated-day soak (src/test/kotlin/com/nubaid/gpumonitor/soak): a
+// plain program, not a test, so neither `test` nor `check` runs it. It
+// starts each of its runs in a JVM of its own with the serial collector.
+// ./gradlew soak, or ./gradlew soak --args="--runs 5" for the median of
+// five runs. Linux only: the programs it starts are bash stand-ins.
+tasks.register<JavaExec>("soak") {
+    group = "verification"
+    description = "Replays a simulated day through the plugin's collector code and checks that nothing grows (see the README)."
+    dependsOn(tasks.named("testClasses"))
+    classpath = sourceSets["test"].runtimeClasspath + realHelperTestRuntime
+    mainClass.set("com.nubaid.gpumonitor.soak.SoakKt")
+    maxHeapSize = "64m"
+    val dir = layout.buildDirectory.dir("tmp/soak")
+    argumentProviders.add(CommandLineArgumentProvider { listOf("--dir", dir.get().asFile.absolutePath) })
+}
+
 // ---------- The bundled helper, gpumon.exe ----------
 //
 // Prebuilt helpers are picked up from helpers/<rid>/gpumon.exe, or from
