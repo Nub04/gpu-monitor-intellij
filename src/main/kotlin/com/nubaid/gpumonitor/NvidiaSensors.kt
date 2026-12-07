@@ -31,16 +31,17 @@ import java.util.TreeMap
  *
  * So once another program that kept the GPU awake leaves, the plugin keeps
  * it awake for at most about 5 minutes plus the GPU's own sleep delay longer
- * than it would have stayed awake anyway: when that program leaves less than
- * one delay before the paused sensors' 5 minutes awake, the GPU is still
- * awake, a 5-minute read starts, and the GPU then waits its delay again. The
- * tests sweep the moment it leaves: 306, 326 and 356 s longer for GPUs that
- * sleep 10, 30 and 60 s after their last reader. With nobody else using it,
- * the plugin reads it for the first 30 s only. This assumes Windows powers
- * an idle GPU down within 5 minutes of the last client leaving; a GPU that
- * never sleeps (most desktops) is read 5 minutes in every 10 while idle. If
- * nvidia-smi's own polling shows as 1 % load or more in the counters, the
- * GPU counts as working and the idle pause never applies.
+ * than it would have stayed awake anyway. That is when the program leaves
+ * less than one delay before the GPU has been awake for 5 minutes with the
+ * sensors paused: the GPU is still awake, a 5-minute read starts, and after
+ * it the GPU waits its delay again. The tests sweep the moment it leaves:
+ * 306, 326 and 356 s longer for GPUs that sleep 10, 30 and 60 s after their
+ * last reader. With nobody else using it, the plugin reads it for the first
+ * 30 s only. This assumes Windows powers an idle GPU down within 5 minutes
+ * of the last client leaving; a GPU that never sleeps (most desktops) is
+ * read 5 minutes in every 10 while idle. If nvidia-smi's own polling shows
+ * as 1 % load or more in the counters, the GPU counts as working and the
+ * idle pause never applies.
  *
  * GPU Monitor for VS Code uses the same states, with these differences. After
  * a held-awake resume it turns the idle pause off for 30 minutes, and without

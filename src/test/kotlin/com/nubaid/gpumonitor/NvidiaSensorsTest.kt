@@ -202,9 +202,10 @@ class NvidiaSensorsTest {
     fun `at the worst moment the plugin keeps the GPU awake 5 minutes plus its sleep delay longer than the other program did`() {
         // Every leave time in the first 20 minutes, in 2 s steps, for GPUs
         // that sleep 10, 30 and 60 s after their last reader. Worst when the
-        // other program leaves less than one sleep delay before the paused
-        // sensors' 5 minutes awake: the GPU is still awake, so a 5-minute
-        // read starts, and then the GPU waits its delay once more. Without
+        // other program leaves less than one sleep delay before the GPU has
+        // been awake for 5 minutes with the sensors paused: the GPU is still
+        // awake, so a 5-minute read starts, and then it waits its delay once
+        // more. Without
         // the plugin it would sleep one delay after the other program left.
         for (delay in listOf(10L, 30L, 60L)) {
             val worst = (0L until 1200L step 2L).maxOf { untilAsleep(it * s, delay * s) }
