@@ -233,8 +233,9 @@ internal class WindowsCollector(
                 }
             }
         }) ?: return startPowerShell(publish, exited)
-        choose(helper.description)
-        switch.first(run)
+        // Logged only if the helper is still the collector of this launch, and
+        // under the switch's lock, so a fallback is always logged after it.
+        switch.first(run) { choose(helper.description) }
         return switch
     }
 
@@ -245,10 +246,11 @@ internal class WindowsCollector(
         private var replaced = false
         private var current: AutoCloseable? = null
 
-        fun first(c: AutoCloseable) {
+        fun first(c: AutoCloseable, installed: () -> Unit) {
             synchronized(lock) {
                 if (!closed && !replaced) {
                     current = c
+                    installed()
                     return
                 }
             }
