@@ -56,7 +56,8 @@ class RealHelperTest {
         val run = c.start(publish = { snaps += it }, wantsProcesses = { true }, exited = {}, noSnapshot = {})
         assertNotNull("not started: ${c.unusable}", run)
         run!!
-        try {
+        // A failure in the checks is reported after cleanup, never hidden by it.
+        val failure = runCatching {
             val end = System.currentTimeMillis() + 15_000
             while (snaps.isEmpty() && run.process.isAlive && System.currentTimeMillis() < end) Thread.sleep(50)
             assertTrue("no snapshot within 15 s (${c.unusable}; $logged)", snaps.isNotEmpty())
@@ -73,16 +74,16 @@ class RealHelperTest {
                 assertTrue("deleted while running", runCatching { Files.delete(Path.of(run.command[0])) }.isFailure)
                 assertTrue("written while running", runCatching { Files.write(Path.of(run.command[0]), byteArrayOf(0)) }.isFailure)
             }
-        } finally {
-            val t0 = System.nanoTime()
-            run.close()
-            val ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
-            assertFalse(run.process.isAlive)
-            assertEquals("exit code after stdin closed (took $ms ms)", 0, run.process.exitValue())
-            assertTrue("took $ms ms to exit after stdin closed", ms < 2500)
-            val dir = File(run.command[0]).parentFile
-            c.dispose()
-            assertFalse(dir.exists())
-        }
+        }.exceptionOrNull()
+        val t0 = System.nanoTime()
+        run.close()
+        val ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
+        val dir = File(run.command[0]).parentFile
+        c.dispose()
+        failure?.let { throw it }
+        assertFalse(run.process.isAlive)
+        assertEquals("exit code after stdin closed (took $ms ms)", 0, run.process.exitValue())
+        assertTrue("took $ms ms to exit after stdin closed", ms < 2500)
+        assertFalse("private folder left behind, holding ${dir.list()?.toList()}", dir.exists())
     }
 }
