@@ -236,9 +236,13 @@ class GpuMonitorService : Disposable {
         return r
     }
 
+    /** nvidia-smi at a fixed path (Linux only; never from PATH), or null: no NVIDIA sensors. */
+    private val unixNvidiaSmi: String? by lazy { if (SystemInfo.isLinux) UnixPaths.nvidiaSmi() else null }
+
     private fun queryNvidiaSmi(now: Long): String? {
+        val smi = unixNvidiaSmi ?: return null
         if (!nvidiaSmi.mayRun(now)) return null
-        val r = exec("nvidia-smi", "--query-gpu=${NvidiaSmiCsv.GPU_QUERY}", "--format=csv,noheader,nounits")
+        val r = exec(smi, "--query-gpu=${NvidiaSmiCsv.GPU_QUERY}", "--format=csv,noheader,nounits")
         nvidiaSmi.record(r, now)
         return r.out
     }
@@ -251,8 +255,8 @@ class GpuMonitorService : Disposable {
             adapters += NvidiaSmiCsv.parseGpus(out)
             // A second spawn every 2 s, only worth paying while the dashboard is open.
             if (wantProcesses && adapters.isNotEmpty()) {
-                exec("nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits")
-                    .out?.let { processes = NvidiaSmiCsv.parseApps(it) }
+                unixNvidiaSmi?.let { exec(it, "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits") }
+                    ?.out?.let { processes = NvidiaSmiCsv.parseApps(it) }
             }
         }
 
@@ -306,7 +310,8 @@ class GpuMonitorService : Disposable {
     }
 
     private fun collectMac(adapters: MutableList<GpuAdapter>) {
-        val out = exec("ioreg", "-r", "-d", "1", "-c", "IOAccelerator").out ?: return
+        val ioreg = UnixPaths.ioreg() ?: return
+        val out = exec(ioreg, "-r", "-d", "1", "-c", "IOAccelerator").out ?: return
         var i = 0
         for (block in out.split("+-o ").drop(1)) {
             val util = IOREG_UTIL.find(block) ?: IOREG_ACTIVITY.find(block)

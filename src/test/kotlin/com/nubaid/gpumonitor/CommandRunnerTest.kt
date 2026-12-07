@@ -39,6 +39,11 @@ class CommandRunnerTest {
         assertTrue(r.notFound)
     }
 
+    @Test(expected = IllegalArgumentException::class)
+    fun `a bare program name is refused, not looked up on PATH`() {
+        runCmd(pool, 5_000, "sh", "-c", "echo ok")
+    }
+
     @Test(timeout = 20_000)
     fun `a hung command times out and is killed`() {
         val r = runCmd(pool, 300, "/bin/sh", "-c", "exec sleep 30")
