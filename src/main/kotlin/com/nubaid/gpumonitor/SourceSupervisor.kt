@@ -170,4 +170,27 @@ internal class SourceSupervisor(
 
     /** Stop for good. Blocks until the running source (if any) has been closed. */
     fun dispose() = stopAll(dispose = true)
+
+    /**
+     * Stop for good without waiting: nothing starts any more, a queued start
+     * and the running source's exit report are ignored, and the running
+     * source (null if none) is returned for the caller to close on a thread
+     * where waiting is allowed.
+     */
+    fun detach(): AutoCloseable? {
+        val h: AutoCloseable?
+        synchronized(lock) {
+            disposed = true
+            idleFuture?.cancel(false)
+            idleFuture = null
+            h = running
+            running = null
+            starting = false
+            generation++
+            startFuture?.cancel(false)
+            startFuture = null
+        }
+        onStopped()
+        return h
+    }
 }

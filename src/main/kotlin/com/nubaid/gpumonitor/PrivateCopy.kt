@@ -53,6 +53,7 @@ internal class PrivateCopy private constructor(
     class Check(val lock: AutoCloseable?, val problem: String?)
 
     fun check(): Check {
+        BlockingCheck.check("hash")
         val ch = try {
             Files.newByteChannel(file, options)
         } catch (e: Exception) {
@@ -93,6 +94,7 @@ internal class PrivateCopy private constructor(
      * cannot be removed is left for [deleteStale] in the next session.
      */
     fun delete(waitMs: Long = 1000) {
+        BlockingCheck.check("delete")
         val end = System.nanoTime() + waitMs * 1_000_000
         while (true) {
             deleteTree(dir)
@@ -132,6 +134,7 @@ internal class PrivateCopy private constructor(
             options: Set<OpenOption>,
             restrict: (Path) -> Unit = OwnerOnly::restrict,
         ): PrivateCopy {
+            BlockingCheck.check("copy")
             Files.createDirectories(root)
             val dir = Files.createTempDirectory(root, prefix)
             try {
@@ -154,13 +157,17 @@ internal class PrivateCopy private constructor(
 
         /** Remove the folders named [prefix]* under [root] that an earlier IDE session left behind. */
         fun deleteStale(root: Path, prefix: String) {
+            BlockingCheck.check("delete")
             if (!Files.isDirectory(root)) return
             runCatching {
                 Files.newDirectoryStream(root, "$prefix*").use { s -> s.forEach { if (Files.isDirectory(it)) deleteTree(it) } }
             }
         }
 
-        fun sha256(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        fun sha256(bytes: ByteArray): String {
+            BlockingCheck.check("hash")
+            return hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        }
 
         private fun hex(b: ByteArray): String = b.joinToString("") { "%02x".format(it) }
 

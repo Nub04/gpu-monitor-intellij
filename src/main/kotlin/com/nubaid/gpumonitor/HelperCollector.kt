@@ -74,6 +74,8 @@ internal class HelperCollector(
     private val readingLimitMs: Long = readingLimitMs(intervalMs),
     private val scheduler: ScheduledExecutorService = defaultScheduler,
     private val clock: () -> Long = Monotonic::millis,
+    /** The session's copy of gpumon.exe; the IDE passes one that removes it on a pooled thread. */
+    private val copy: SharedCopy = SharedCopy(),
 ) {
     /** The helper for this CPU: its rid, compiled-in SHA-256 and bytes in the plugin. */
     class Bundle(val rid: String, val sha256: String, val open: () -> InputStream?)
@@ -85,8 +87,6 @@ internal class HelperCollector(
 
     val description: String
         get() = "gpumon.exe (${bundle?.rid}), checked against the SHA-256 compiled into the plugin before each start"
-
-    private var copy: PrivateCopy? = null
 
     /** One helper process. */
     class Run internal constructor(
@@ -128,18 +128,22 @@ internal class HelperCollector(
     ): Run? {
         if (unusable != null) return null
         val b = bundle ?: return null
-        val c = synchronized(this) {
-            copy ?: try {
+        val c = try {
+            copy.acquire {
                 PrivateCopy.deleteStale(folderRoot, PREFIX)
-                val made = b.open()?.use { PrivateCopy.create(folderRoot, PREFIX, "gpumon.exe", it, b.sha256, lockOptions) }
-                    ?: return giveUp("gpumon.exe for ${b.rid} is missing from the plugin")
-                made.also { copy = it }
-            } catch (e: Exception) {
-                return giveUp("gpumon.exe could not be copied ($e)")
+                b.open()?.use { PrivateCopy.create(folderRoot, PREFIX, "gpumon.exe", it, b.sha256, lockOptions) }
+                    ?: throw MissingFromPlugin()
             }
-        }
+        } catch (_: MissingFromPlugin) {
+            return giveUp("gpumon.exe for ${b.rid} is missing from the plugin")
+        } catch (e: Exception) {
+            return giveUp("gpumon.exe could not be copied ($e)")
+        } ?: return null // Disposed: nothing starts any more.
         val checked = c.check()
-        val lock = checked.lock ?: return giveUp("gpumon.exe failed its check: ${checked.problem}")
+        val lock = checked.lock ?: run {
+            copy.release()
+            return giveUp("gpumon.exe failed its check: ${checked.problem}")
+        }
 
         // Lines for the helper's stdin, kept until its process is known: the
         // reader thread can handle the first lines, and nvidia-smi can start,
@@ -153,6 +157,7 @@ internal class HelperCollector(
             if (released.compareAndSet(false, true)) {
                 runCatching { smiRef.get()?.close() }
                 runCatching { lock.close() }
+                copy.release()
             }
         }
         // gpumon ends the nvidia-smi it is told about when its own stdin closes.
@@ -221,13 +226,13 @@ internal class HelperCollector(
         return Run(command, lp, { watchdog.ended(); runCatching { smi?.close() } }, release)
     }
 
-    /** Remove the private copy. Call after every run has been closed. */
-    fun dispose() {
-        synchronized(this) {
-            copy?.delete()
-            copy = null
-        }
-    }
+    /**
+     * Nothing starts after this. The private copy is removed now, or when the
+     * last run that uses it ends. Does not wait.
+     */
+    fun dispose() = copy.dispose()
+
+    private class MissingFromPlugin : Exception()
 
     companion object {
         const val PREFIX = "gpu-monitor-helper-"
@@ -282,6 +287,19 @@ internal class WindowsCollector(
 ) {
     private var lastChoice: String? = null
 
+    @Volatile
+    private var disposed = false
+
+    /**
+     * Nothing starts after this, neither the helper nor PowerShell, also not
+     * from a start or a fallback already under way. Does not wait: running
+     * collectors are closed by whoever holds them.
+     */
+    fun dispose() {
+        disposed = true
+        helper.dispose()
+    }
+
     private fun choose(what: String) {
         synchronized(this) {
             if (what == lastChoice) return
@@ -291,11 +309,13 @@ internal class WindowsCollector(
     }
 
     private fun startPowerShell(publish: (GpuSnapshot) -> Unit, exited: (Long) -> Unit): AutoCloseable? {
+        if (disposed) return null
         choose("PowerShell script, because ${helper.unusable}")
         return powerShell(publish, exited)
     }
 
     fun launch(publish: (GpuSnapshot) -> Unit, wantsProcesses: () -> Boolean, exited: (livedMs: Long) -> Unit): AutoCloseable? {
+        if (disposed) return null
         val switch = Switch()
         val run = helper.start(publish, wantsProcesses, exited, noSnapshot = {
             switch.replace {

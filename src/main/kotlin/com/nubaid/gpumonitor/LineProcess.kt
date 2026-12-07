@@ -53,6 +53,7 @@ internal class LineProcess(
 
     init {
         require(command.isNotEmpty() && File(command[0]).isAbsolute) { "not an absolute program path: ${command.firstOrNull()}" }
+        BlockingCheck.check("start")
         val pb = ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD)
         if (directory != null) pb.directory(directory)
         environment?.invoke(pb.environment())
@@ -115,6 +116,7 @@ internal class LineProcess(
 
     /** End the child. Safe to call more than once and from any thread. */
     fun stop(graceMs: Long = 2000) {
+        BlockingCheck.check("wait")
         stopped = true
         if (stopByClosingStdin) {
             // Both waits together stay within graceMs.

@@ -45,6 +45,24 @@ class SourceSupervisorTest {
     }
 
     @Test
+    fun `detach stops for good at once and leaves closing the running source to the caller`() {
+        val fake = FakeSources()
+        val sup = SourceSupervisor(scheduler, hasDemand = { true }, launch = fake::launch)
+        sup.demandChanged()
+        waitFor("launch") { fake.launches.get() == 1 }
+        val running = sup.detach()
+        assertEquals("not closed by detach", 0, fake.closes.get())
+        running!!.close()
+        assertEquals(1, fake.closes.get())
+        // Nothing starts again, and an exit of the old run is ignored.
+        fake.exits[0](0)
+        sup.demandChanged()
+        Thread.sleep(200)
+        assertEquals(1, fake.launches.get())
+        assertEquals(null, sup.detach())
+    }
+
+    @Test
     fun `nothing starts without a listener`() {
         val fake = FakeSources()
         val sup = SourceSupervisor(scheduler, hasDemand = { false }, launch = fake::launch)

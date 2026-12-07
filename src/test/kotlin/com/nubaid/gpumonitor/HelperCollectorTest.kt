@@ -376,6 +376,47 @@ class HelperCollectorTest {
     }
 
     @Test
+    fun `disposing during a start launches no PowerShell and leaves no copy behind`() {
+        val inOpen = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val bytes = fake()
+        val b = HelperCollector.Bundle("win-x64", PrivateCopy.sha256(bytes)) {
+            inOpen.countDown()
+            go.await(10, TimeUnit.SECONDS)
+            ByteArrayInputStream(bytes)
+        }
+        val before = helperFolders()
+        val ps = FakePowerShell()
+        val w = WindowsCollector(collector(b), ps::launch) { logged += it }
+        var h: AutoCloseable? = null
+        val t = Thread { h = w.launch({}, { false }, {}) }
+        t.start()
+        assertTrue(inOpen.await(5, TimeUnit.SECONDS))
+        w.dispose()
+        go.countDown()
+        t.join(10_000)
+        assertNull(h)
+        assertEquals(0, ps.starts.get())
+        assertFalse("not started", File(marks, "args").exists())
+        assertEquals(emptySet<String>(), helperFolders() - before)
+    }
+
+    @Test
+    fun `a helper that fails after dispose launches no PowerShell`() {
+        val ps = FakePowerShell()
+        val w = WindowsCollector(collector(bundle(fake(out = listOf(lines[0]), pre = "sleep 0.5", then = "exit 1"))), ps::launch) { logged += it }
+        val exits = AtomicInteger()
+        val h = w.launch({}, { false }, { exits.incrementAndGet() })!!
+        w.dispose()
+        Thread.sleep(1500)
+        assertEquals(0, ps.starts.get())
+        h.close()
+    }
+
+    private fun helperFolders(): Set<String> =
+        Files.list(root).use { s -> s.map { it.fileName.toString() }.filter { it.startsWith(HelperCollector.PREFIX) }.toList().toSet() }
+
+    @Test
     fun `the collector in use and why is logged`() {
         val ps = FakePowerShell()
         val c = collector(bundle(fake()))

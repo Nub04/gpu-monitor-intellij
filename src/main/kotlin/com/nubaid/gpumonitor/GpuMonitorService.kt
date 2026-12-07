@@ -8,9 +8,11 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.util.concurrency.AppExecutorUtil
+import com.intellij.util.concurrency.ThreadingAssertions
 import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Service(Service.Level.APP)
 class GpuMonitorService : Disposable {
@@ -50,15 +52,44 @@ class GpuMonitorService : Disposable {
 
     val latest: GpuSnapshot? get() = hub.latest
 
+    /** Set first in [dispose]: nothing starts afterwards. */
+    @Volatile
+    private var disposed = false
+
+    init {
+        // Waits, process starts, hashing and file deletes must never run on
+        // the EDT. Checked where they happen, in internal and test mode only.
+        // LOG.error rather than the assertion's own exception, which a caller
+        // that catches would hide.
+        val app = ApplicationManager.getApplication()
+        if (app != null && (app.isInternal || app.isUnitTestMode)) {
+            BlockingCheck.hook = { what ->
+                try {
+                    ThreadingAssertions.assertBackgroundThread()
+                } catch (e: Throwable) {
+                    LOG.error("GPU Monitor: $what on the event dispatch thread", e)
+                }
+            }
+        }
+    }
+
+    /** Removes a private copy on a pooled thread; one that cannot be removed now goes in the next session. */
+    private val deleteLater: (PrivateCopy) -> Unit = { c ->
+        runCatching { AppExecutorUtil.getAppExecutorService().execute { c.delete() } }
+    }
+
     /** The extracted script, written once per session rather than per restart. */
-    private var script: PrivateCopy? = null
+    private val script = SharedCopy(deleteLater)
+
+    /** The helper's private copy, likewise. */
+    private val helperCopy = SharedCopy(deleteLater)
 
     private val nvidiaSmi = NvidiaSmiBackoff()
 
     private val tempRoot: Path get() = Path.of(PathManager.getTempPath())
 
     /** Made on the first Windows launch, on a pooled thread: it reads the plugin jar. */
-    private val windows: WindowsCollector by lazy {
+    private val windowsLazy = lazy {
         val env = System.getenv()
         val rid = HelperRid.candidates(System.getProperty("os.arch")).firstOrNull {
             HelperHashes.forRid(it).isNotEmpty() && javaClass.getResource("/helpers/$it/gpumon.exe") != null
@@ -71,6 +102,7 @@ class GpuMonitorService : Disposable {
             intervalMs = INTERVAL_MS,
             firstLineTimeoutMs = HELPER_FIRST_LINE_TIMEOUT_MS,
             log = { LOG.info(it) },
+            copy = helperCopy,
             nvidiaSmi = { onSpawn ->
                 NvidiaSmiReader(
                     exe = WindowsPaths.nvidiaSmiCandidates(env).firstOrNull { File(it).isFile },
@@ -83,12 +115,9 @@ class GpuMonitorService : Disposable {
                 )
             },
         )
-        helperCollector = helper
         WindowsCollector(helper, ::launchPowerShell) { LOG.info(it) }
     }
-
-    @Volatile
-    private var helperCollector: HelperCollector? = null
+    private val windows: WindowsCollector by windowsLazy
 
     /**
      * Nothing is started here. Construction happens on whatever thread first
@@ -153,29 +182,39 @@ class GpuMonitorService : Disposable {
      * file per restart in the oldest version (one leaked temp file every few
      * seconds when the script could not run), later one per session.
      */
-    @Synchronized
-    private fun scriptCopy(): PrivateCopy {
-        script?.let { return it }
+    private fun makeScriptCopy(): PrivateCopy {
         val bytes = requireNotNull(javaClass.getResourceAsStream("/gpu-collector.ps1")) { "gpu-collector.ps1 missing from the plugin jar" }
             .use { it.readBytes() }
         PrivateCopy.deleteStale(tempRoot, SCRIPT_PREFIX)
         return PrivateCopy.create(tempRoot, SCRIPT_PREFIX, "gpu-collector.ps1", bytes.inputStream(), PrivateCopy.sha256(bytes), PrivateCopy.openOptions())
-            .also { script = it }
     }
 
     private fun launchPowerShell(publish: (GpuSnapshot) -> Unit, exited: (Long) -> Unit): AutoCloseable? {
+        if (disposed) return null
         val ps = WindowsPaths.powerShell(System.getenv())
         val copy = try {
-            scriptCopy()
+            script.acquire(::makeScriptCopy) ?: return null // disposed
         } catch (e: Exception) {
             // Resource absent from the jar, temp folder not writable. Logged, so
             // a packaging regression is distinguishable from "no GPU".
             LOG.warn("GPU collector script could not be copied; the widget will show n/a", e)
             return null
         }
+        val released = AtomicBoolean(false)
         val checked = copy.check()
         val lock = checked.lock ?: run {
+            script.release()
             LOG.warn("GPU collector script not started: ${checked.problem}")
+            return null
+        }
+        val release = {
+            if (released.compareAndSet(false, true)) {
+                runCatching { lock.close() }
+                script.release()
+            }
+        }
+        if (disposed) {
+            release()
             return null
         }
         val lp = try {
@@ -195,7 +234,7 @@ class GpuMonitorService : Disposable {
                 "GpuMonitor-reader",
                 onLine = { line -> SnapshotParser.parse(line)?.let(publish) },
                 onExit = { lived ->
-                    runCatching { lock.close() }
+                    release()
                     exited(lived)
                 },
                 firstLineTimeoutMs = FIRST_LINE_TIMEOUT_MS,
@@ -203,13 +242,13 @@ class GpuMonitorService : Disposable {
                 environment = ChildEnvironment::clean,
             )
         } catch (e: Exception) {
-            runCatching { lock.close() }
+            release()
             LOG.warn("Windows PowerShell could not be started ($ps); the widget will show n/a", e)
             return null
         }
         return AutoCloseable {
             lp.stop()
-            runCatching { lock.close() }
+            release()
         }
     }
 
@@ -327,16 +366,25 @@ class GpuMonitorService : Disposable {
         }
     }
 
+    /**
+     * Called at IDE exit or plugin unload, possibly on the EDT, so it does not
+     * wait. Everything is first marked stopped, so nothing new starts, also
+     * not a start or fallback already under way. Closing the running
+     * collector (nvidia-smi 0.5 s, the helper up to 2 s) and removing the
+     * private copies happen on a pooled thread; a copy still in use goes when
+     * its run ends. What an IDE exit cuts short is removed in the next
+     * session.
+     */
     override fun dispose() {
-        // Stops the collector or poller and waits (at most 2 s) for the
-        // collector process to go. No new one can be started afterwards.
-        supervisor.dispose()
-        // Every run is closed by now, so nothing holds the copies open.
-        synchronized(this) {
-            script?.delete()
-            script = null
-        }
-        helperCollector?.dispose()
+        disposed = true
+        val running = supervisor.detach()
+        if (windowsLazy.isInitialized()) windows.dispose()
+        helperCopy.dispose()
+        script.dispose()
         hub.removeAll()
+        if (running != null) {
+            runCatching { AppExecutorUtil.getAppExecutorService().execute { runCatching { running.close() } } }
+                .onFailure { Thread({ runCatching { running.close() } }, "GpuMonitor-dispose").apply { isDaemon = true }.start() }
+        }
     }
 }

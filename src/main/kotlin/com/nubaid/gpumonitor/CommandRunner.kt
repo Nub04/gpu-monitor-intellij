@@ -42,6 +42,7 @@ internal class CmdResult(
 internal fun runCmd(readerPool: ExecutorService, timeoutMs: Long, vararg cmd: String): CmdResult {
     // A bare name would be looked up on PATH (and on Windows in the current directory first).
     require(cmd.isNotEmpty() && java.io.File(cmd[0]).isAbsolute) { "not an absolute program path: ${cmd.firstOrNull()}" }
+    BlockingCheck.check("start")
     val p = try {
         ProcessBuilder(*cmd)
             .redirectError(ProcessBuilder.Redirect.DISCARD)
