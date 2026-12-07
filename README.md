@@ -1,5 +1,7 @@
 # GPU Monitor (IntelliJ Platform)
 
+Source code, releases and issues: [github.com/Nub04/gpu-monitor-intellij](https://github.com/Nub04/gpu-monitor-intellij)
+
 Live GPU monitoring plugin for IntelliJ IDEA, PyCharm, WebStorm, Rider, CLion, Android Studio, etc.
 
 - **Status bar widget**: `iGPU 12% · dGPU 34% 61°` — hover for details, click to open the dashboard.
