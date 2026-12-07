@@ -40,7 +40,7 @@ internal class HelperWatchdog(
         synchronized(lock) {
             if (over) return
             val ms = maxOf(readingMs, startedAt + firstMs + readingMs - clock())
-            arm(ms, "sent no counter reading within ${secs(firstMs + readingMs)} and was ended", "counter-reading", again = false)
+            arm(ms, "sent no second snapshot within ${secs(firstMs + readingMs)} and was ended", "counter-reading", again = false)
         }
     }
 

@@ -60,7 +60,7 @@ class HelperWatchdogTest {
         f.advance(59_799)
         assertEquals(emptyList<String>(), ended)
         f.advance(1)
-        assertEquals(listOf("sent no counter reading within 60 s and was ended"), ended)
+        assertEquals(listOf("sent no second snapshot within 60 s and was ended"), ended)
     }
 
     @Test

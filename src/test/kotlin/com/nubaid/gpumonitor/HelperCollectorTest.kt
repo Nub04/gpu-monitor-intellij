@@ -276,7 +276,7 @@ class HelperCollectorTest {
         assertTrue(s.noSnapshot.await(20, TimeUnit.SECONDS))
         assertFalse(run.process.isAlive)
         assertEquals(0, s.exitedCalls.get())
-        assertEquals("gpumon.exe sent no counter reading within 60 s and was ended", c.unusable)
+        assertEquals("gpumon.exe sent no second snapshot within 60 s and was ended", c.unusable)
         c.dispose()
     }
 
