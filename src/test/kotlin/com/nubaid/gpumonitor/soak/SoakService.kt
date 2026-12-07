@@ -2,6 +2,7 @@ package com.nubaid.gpumonitor.soak
 
 import com.nubaid.gpumonitor.ChildEnvironment
 import com.nubaid.gpumonitor.CmdResult
+import com.nubaid.gpumonitor.CollectorScript
 import com.nubaid.gpumonitor.GpuAdapter
 import com.nubaid.gpumonitor.GpuProcessInfo
 import com.nubaid.gpumonitor.GpuSnapshot
@@ -187,8 +188,7 @@ internal class SoakService(
 
     private fun makeScriptCopy(): PrivateCopy {
         val bytes = env.standIns.collectorBytes
-        PrivateCopy.deleteStale(env.tempRoot, SCRIPT_PREFIX)
-        return PrivateCopy.create(env.tempRoot, SCRIPT_PREFIX, "gpu-collector.ps1", bytes.inputStream(), PrivateCopy.sha256(bytes), PrivateCopy.openOptions())
+        return CollectorScript.copy(env.tempRoot, bytes)
     }
 
     private fun launchPowerShell(publish: (GpuSnapshot) -> Unit, exited: (Long) -> Unit): AutoCloseable? {
@@ -303,7 +303,6 @@ internal class SoakService(
     }
 
     companion object {
-        const val SCRIPT_PREFIX = "gpu-monitor-script-"
         const val BASH = "/bin/bash"
     }
 }

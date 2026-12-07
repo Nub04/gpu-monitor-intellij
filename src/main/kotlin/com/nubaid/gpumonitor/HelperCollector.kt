@@ -135,7 +135,8 @@ internal class HelperCollector(
         val b = bundle ?: return null
         val c = try {
             copy.acquire {
-                PrivateCopy.deleteStale(folderRoot, PREFIX)
+                // Both kinds: a script folder left by a killed IDE goes here too.
+                PrivateCopy.deleteStale(folderRoot, PrivateCopy.PLUGIN_PREFIXES)
                 b.open()?.use { PrivateCopy.create(folderRoot, PREFIX, "gpumon.exe", it, b.sha256, lockOptions) }
                     ?: throw MissingFromPlugin()
             }

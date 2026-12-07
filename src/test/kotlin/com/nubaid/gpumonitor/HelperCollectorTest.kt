@@ -339,6 +339,31 @@ class HelperCollectorTest {
     }
 
     @Test
+    fun `a helper start removes both kinds of folder left by an earlier session, but not this session's`() {
+        fun leftOver(prefix: String) = Files.createTempDirectory(root, prefix).also { Files.writeString(it.resolve("f"), "x") }
+        val oldScript = leftOver("gpu-monitor-script-")
+        val oldHelper = leftOver("gpu-monitor-helper-")
+        val other = leftOver("gpu-monitor-other-")
+        // This session's script copy, made before the helper starts.
+        val live = PrivateCopy.create(root, "gpu-monitor-script-", "gpu-collector.ps1", ByteArrayInputStream(byteArrayOf(1)), PrivateCopy.sha256(byteArrayOf(1)), PrivateCopy.openOptions())
+        val c = collector(bundle(fake()))
+        val s = Sink()
+        val run = c.start(s)!!
+        try {
+            assertFalse("script folder from an earlier session", Files.exists(oldScript))
+            assertFalse("helper folder from an earlier session", Files.exists(oldHelper))
+            assertTrue("not the plugin's", Files.exists(other))
+            assertTrue("this session's script copy", Files.exists(live.file))
+        } finally {
+            run.close()
+            c.dispose()
+            live.delete()
+            Files.delete(other.resolve("f"))
+            Files.delete(other)
+        }
+    }
+
+    @Test
     fun `a helper that prints its first counter reading is not ended by the limits`() {
         val c = collector(bundle(fake()), firstLineTimeoutMs = 30_000, readingLimitMs = 30_000)
         val s = Sink()

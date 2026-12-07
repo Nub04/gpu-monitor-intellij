@@ -183,14 +183,67 @@ class PrivateCopyTest {
         assertEquals(before, Files.list(root).use { it.count() })
     }
 
+    /** A folder as an earlier IDE session leaves it: made by that session, holding a file. */
+    private fun leftOver(under: Path, prefix: String): Path =
+        Files.createTempDirectory(under, prefix).also { Files.writeString(it.resolve("f"), "x") }
+
     @Test
-    fun `folders left by an earlier session are removed`() {
-        val old = copy()
+    fun `folders left by an earlier session are removed, this session's copy is kept`() {
+        val old = leftOver(root, "t-")
+        val mine = copy()
         val other = Files.createDirectories(root.resolve("keep-me"))
+        try {
+            PrivateCopy.deleteStale(root, "t-")
+            assertFalse(Files.exists(old))
+            assertTrue(Files.exists(mine.file))
+            assertTrue(Files.exists(other))
+        } finally {
+            mine.delete()
+            Files.delete(other)
+        }
+        // Once deleted, it is no longer this session's.
+        val again = leftOver(root, "t-")
         PrivateCopy.deleteStale(root, "t-")
-        assertFalse(Files.exists(old.dir))
-        assertTrue(Files.exists(other))
-        Files.delete(other)
+        assertFalse(Files.exists(again))
+    }
+
+    @Test
+    fun `the script's copy removes both kinds of folder left by an earlier session, but not this session's`() {
+        val sub = Files.createTempDirectory(root, "script-start-")
+        val oldScript = leftOver(sub, "gpu-monitor-script-")
+        val oldHelper = leftOver(sub, "gpu-monitor-helper-")
+        val other = leftOver(sub, "gpu-monitor-other-")
+        // This session's helper copy, made before PowerShell took over.
+        val live = PrivateCopy.create(sub, "gpu-monitor-helper-", "gpumon.exe", ByteArrayInputStream(content), sha, PrivateCopy.openOptions())
+        val script = CollectorScript.copy(sub, "script".toByteArray())
+        try {
+            assertFalse("script folder from an earlier session", Files.exists(oldScript))
+            assertFalse("helper folder from an earlier session", Files.exists(oldHelper))
+            assertTrue("not the plugin's", Files.exists(other))
+            assertTrue("this session's helper copy", Files.exists(live.file))
+            assertTrue(script.dir.fileName.toString().startsWith("gpu-monitor-script-"))
+            assertNull(script.check().also { it.lock?.close() }.problem)
+        } finally {
+            script.delete()
+            live.delete()
+            Files.walk(sub).use { s -> s.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) } }
+        }
+    }
+
+    @Test
+    fun `the clean-up never follows a link out of the temp folder`() {
+        assumeFalse("making a link needs a privilege on Windows", System.getProperty("os.name").startsWith("Windows"))
+        val sub = Files.createTempDirectory(root, "links-")
+        val outside = leftOver(root, "outside-")
+        val link = Files.createSymbolicLink(sub.resolve("gpu-monitor-script-link"), outside)
+        val inner = leftOver(sub, "gpu-monitor-helper-")
+        Files.createSymbolicLink(inner.resolve("out"), outside)
+        CollectorScript.copy(sub, "script".toByteArray()).delete()
+        assertTrue("file behind a link", Files.exists(outside.resolve("f")))
+        assertFalse(Files.exists(inner))
+        Files.deleteIfExists(link)
+        Files.walk(sub).use { s -> s.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) } }
+        Files.walk(outside).use { s -> s.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) } }
     }
 
     @Test

@@ -35,8 +35,6 @@ class GpuMonitorService : Disposable {
          */
         const val HELPER_FIRST_LINE_TIMEOUT_MS = 30_000L
 
-        private const val SCRIPT_PREFIX = "gpu-monitor-script-"
-
         private val LOG = logger<GpuMonitorService>()
 
         private val CARD_DIR = Regex("card\\d+")
@@ -187,8 +185,7 @@ class GpuMonitorService : Disposable {
     private fun makeScriptCopy(): PrivateCopy {
         val bytes = requireNotNull(javaClass.getResourceAsStream("/gpu-collector.ps1")) { "gpu-collector.ps1 missing from the plugin jar" }
             .use { it.readBytes() }
-        PrivateCopy.deleteStale(tempRoot, SCRIPT_PREFIX)
-        return PrivateCopy.create(tempRoot, SCRIPT_PREFIX, "gpu-collector.ps1", bytes.inputStream(), PrivateCopy.sha256(bytes), PrivateCopy.openOptions())
+        return CollectorScript.copy(tempRoot, bytes)
     }
 
     private fun launchPowerShell(publish: (GpuSnapshot) -> Unit, exited: (Long) -> Unit): AutoCloseable? {

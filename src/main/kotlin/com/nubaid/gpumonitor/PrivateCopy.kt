@@ -17,6 +17,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.io.IOException
 import java.util.EnumSet
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * A program or script the plugin runs, copied into a folder of its own and
@@ -95,21 +96,34 @@ internal class PrivateCopy private constructor(
      */
     fun delete(waitMs: Long = 1000) {
         BlockingCheck.check("delete")
-        val end = System.nanoTime() + waitMs * 1_000_000
-        while (true) {
-            deleteTree(dir)
-            if (!Files.exists(dir) || System.nanoTime() >= end) return
-            try {
-                Thread.sleep(50)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return
+        try {
+            val end = System.nanoTime() + waitMs * 1_000_000
+            while (true) {
+                deleteTree(dir)
+                if (!Files.exists(dir) || System.nanoTime() >= end) return
+                try {
+                    Thread.sleep(50)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return
+                }
             }
+        } finally {
+            inUse.remove(dir)
         }
     }
 
     companion object {
         private val isWindows = System.getProperty("os.name").startsWith("Windows")
+
+        /**
+         * The folders of the copies made in this session and not deleted yet.
+         * [deleteStale] leaves them alone, whichever kind it is cleaning up.
+         */
+        private val inUse: MutableSet<Path> = ConcurrentHashMap.newKeySet()
+
+        /** The name prefixes of the plugin's private folders: the helper's and the collector script's. */
+        val PLUGIN_PREFIXES: List<String> get() = listOf(HelperCollector.PREFIX, CollectorScript.PREFIX)
 
         /**
          * How [check] opens the file. On Windows it shares the file for reading
@@ -143,7 +157,9 @@ internal class PrivateCopy private constructor(
                 writeNew(file, content)
                 // Only matters where a program needs the bit (tests on Linux and macOS).
                 if (!isWindows) file.toFile().setExecutable(true, true)
-                return PrivateCopy(dir.toAbsolutePath(), file.toAbsolutePath(), sha256, options)
+                val copy = PrivateCopy(dir.toAbsolutePath(), file.toAbsolutePath(), sha256, options)
+                inUse.add(copy.dir)
+                return copy
             } catch (e: Exception) {
                 deleteTree(dir)
                 throw e
@@ -156,11 +172,21 @@ internal class PrivateCopy private constructor(
         }
 
         /** Remove the folders named [prefix]* under [root] that an earlier IDE session left behind. */
-        fun deleteStale(root: Path, prefix: String) {
+        fun deleteStale(root: Path, prefix: String) = deleteStale(root, listOf(prefix))
+
+        /**
+         * Remove the folders directly under [root] whose names start with one
+         * of [prefixes] and that an earlier IDE session left behind. A folder
+         * of a copy made in this session and not deleted yet is kept. A link
+         * is removed itself; what it points to is never walked into.
+         */
+        fun deleteStale(root: Path, prefixes: Collection<String>) {
             BlockingCheck.check("delete")
             if (!Files.isDirectory(root)) return
             runCatching {
-                Files.newDirectoryStream(root, "$prefix*").use { s -> s.forEach { if (Files.isDirectory(it)) deleteTree(it) } }
+                Files.newDirectoryStream(root) { p -> prefixes.any { p.fileName.toString().startsWith(it) } }.use { s ->
+                    s.forEach { if (Files.isDirectory(it) && it.toAbsolutePath() !in inUse) deleteTree(it) }
+                }
             }
         }
 
@@ -227,5 +253,24 @@ internal object OwnerOnly {
         }
     } catch (e: Exception) {
         "its access control could not be read ($e)"
+    }
+}
+
+/**
+ * The collector script's private copy, made as the IDE service makes it once
+ * per session. Platform-free, so the soak and the tests use it too.
+ */
+internal object CollectorScript {
+    const val PREFIX = "gpu-monitor-script-"
+
+    /**
+     * Copy [bytes] into a new private folder under [root], checked later
+     * against their own SHA-256. First removes the folders of both kinds that
+     * an earlier session left in [root] (an IDE that was killed, or a folder
+     * Windows still held at exit), as the helper's start does.
+     */
+    fun copy(root: Path, bytes: ByteArray): PrivateCopy {
+        PrivateCopy.deleteStale(root, PrivateCopy.PLUGIN_PREFIXES)
+        return PrivateCopy.create(root, PREFIX, "gpu-collector.ps1", bytes.inputStream(), PrivateCopy.sha256(bytes), PrivateCopy.openOptions())
     }
 }
