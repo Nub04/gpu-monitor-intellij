@@ -149,6 +149,18 @@ class HelperStreamTest {
     }
 
     @Test
+    fun `counter-free lines never make the helper count as working, its first counter line does`() {
+        // gpumon prints every line with source "dxgi" when its GPU counter
+        // query could not be opened (gpumon.cs: HasCounters).
+        val s = HelperStream(nvidia = null)
+        val free = lines("derived-no-counters.jsonl")
+        for (l in free) s.accept(l)
+        assertFalse("working after ${free.size} counter-free lines", s.working)
+        s.accept(lines("recorded-host-laptop.jsonl")[1])
+        assertTrue(s.working)
+    }
+
+    @Test
     fun `lines that are not snapshots are ignored`() {
         val s = HelperStream(nvidia = null)
         for (l in listOf("", "garbage", "[1,2]", """{"killed":5,"error":null}""", """{"adapters":{"id":0}}""")) {

@@ -5,12 +5,15 @@ package com.nubaid.gpumonitor
  *
  * gpumon prints a counter-free first line before it reads any counter, then
  * its first snapshot with counter data; only from then on does it count as
- * working. Until then a limit is armed:
+ * working. Later counter-free lines, which it sends when its GPU counter query
+ * could not be opened, do not count. Until then a limit is armed:
  * - from the start, [firstMs] for the first line;
  * - after it, [readingMs] more for the first counter reading, counted from
  *   the start ([firstMs] + [readingMs]) but never less than [readingMs]
  *   from the first line.
- * A helper that reaches a limit is ended through [onLimit] with the reason.
+ * A helper that reaches a limit is ended through [onLimit] with the reason;
+ * at the counter-reading limit, after [counterFree], the reason says that
+ * its GPU performance counters could not be read.
  * A limit that fires more than 5 s after it was due (the computer was asleep
  * or busy) is given one more full wait instead, since the helper had no time
  * to run. Times come from [clock], monotonic milliseconds. Platform-free.
@@ -28,6 +31,7 @@ internal class HelperWatchdog(
     private var over = false
     private var armed: AutoCloseable? = null
     private var token = 0
+    private var counterFree = false
 
     fun started() = synchronized(lock) {
         startedAt = clock()
@@ -42,6 +46,9 @@ internal class HelperWatchdog(
             arm(ms, "sent no counter reading within ${secs(firstMs + readingMs)} and was ended", "counter-reading", again = false)
         }
     }
+
+    /** A line after the first came without counter data; the limit still runs. */
+    fun counterFree() = synchronized(lock) { counterFree = true }
 
     /** The first snapshot with counter data came: no limit from now on. */
     fun working() = stop()
@@ -64,7 +71,7 @@ internal class HelperWatchdog(
     }
 
     private fun fired(mine: Int, due: Long, ms: Long, reason: String, kind: String, again: Boolean) {
-        synchronized(lock) {
+        val why = synchronized(lock) {
             if (over || mine != token) return
             val late = clock() - due
             if (!again && late > LATE_MS) {
@@ -74,8 +81,13 @@ internal class HelperWatchdog(
             }
             over = true
             armed = null
+            if (kind == "counter-reading" && counterFree) {
+                "sent snapshots but no GPU counter reading within ${secs(firstMs + readingMs)} and was ended: its GPU performance counters could not be read"
+            } else {
+                reason
+            }
         }
-        onLimit(reason)
+        onLimit(why)
     }
 
     private fun secs(ms: Long) = "${(ms + 500) / 1000} s"

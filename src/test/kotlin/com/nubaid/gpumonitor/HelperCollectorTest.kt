@@ -280,6 +280,64 @@ class HelperCollectorTest {
         c.dispose()
     }
 
+    private val noCounters = javaClass.getResourceAsStream("/gpumon/derived-no-counters.jsonl")!!.bufferedReader().readLines().filter { it.isNotBlank() }
+
+    @Test
+    fun `a helper that sends only counter-free lines is ended at the counter-reading limit and PowerShell takes over`() {
+        // gpumon on a machine where its GPU counter query cannot be opened:
+        // every line has source "dxgi", and it keeps running.
+        val ps = FakePowerShell()
+        val shown: MutableList<GpuSnapshot> = Collections.synchronizedList(mutableListOf())
+        val c = collector(bundle(fake(out = noCounters, then = "exec sleep 30")), firstLineTimeoutMs = 30_000, readingLimitMs = 30_000)
+        val w = WindowsCollector(c, ps::launch) { logged += it }
+        val exits = AtomicInteger()
+        val h = w.launch({ shown += it }, { false }, { exits.incrementAndGet() })!!
+        try {
+            // Every line read: the first is not shown, the two after it are.
+            assertTrue(waitUntil(20_000) { shown.size == 2 })
+            assertEquals("the counter-reading limit is still armed after counter-free lines", 1, scheduler.queue.size)
+            assertEquals(2, scheduled.get())
+            fireArmed()
+            assertTrue(waitUntil(20_000) { ps.starts.get() == 1 })
+            assertEquals(0, exits.get())
+            assertEquals(
+                "gpumon.exe sent snapshots but no GPU counter reading within 60 s and was ended: its GPU performance counters could not be read",
+                c.unusable,
+            )
+            assertTrue(logged.toString(), logged.any { it.contains("PowerShell") && it.contains("GPU performance counters could not be read") })
+        } finally {
+            h.close()
+            w.dispose()
+        }
+    }
+
+    @Test
+    fun `a helper that sends counter-free lines and then a counter reading within the limit is kept`() {
+        val go = File(marks, "go")
+        val counterLine = "printf '%s\\n' '" + lines[1].replace("'", "'\\''") + "'"
+        val c = collector(
+            bundle(fake(out = noCounters, pre = "while [ ! -f '${go.absolutePath}' ]; do sleep 0.05; done\n$counterLine")),
+            firstLineTimeoutMs = 30_000,
+            readingLimitMs = 30_000,
+        )
+        val s = Sink()
+        val run = c.start(s)!!
+        try {
+            assertTrue(s.waitFor(2, 20_000))
+            assertEquals("the counter-reading limit is still armed after counter-free lines", 1, scheduler.queue.size)
+            assertTrue(go.createNewFile())
+            assertTrue(s.waitFor(3, 20_000))
+            assertTrue("still armed: ${scheduler.queue}", waitUntil(10_000) { scheduler.queue.isEmpty() })
+            assertEquals(2, scheduled.get())
+            assertTrue(run.process.isAlive)
+            assertNull(c.unusable)
+            assertEquals(1L, s.noSnapshot.count)
+        } finally {
+            run.close()
+            c.dispose()
+        }
+    }
+
     @Test
     fun `a helper that prints its first counter reading is not ended by the limits`() {
         val c = collector(bundle(fake()), firstLineTimeoutMs = 30_000, readingLimitMs = 30_000)

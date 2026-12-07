@@ -28,8 +28,9 @@ internal object HelperJson {
     class Adapter(val model: GpuAdapter, val live: Boolean, val power: String?)
 
     /**
-     * One snapshot. [counters] is false for the counter-free first line and on
-     * a machine without GPU counters. [onBattery] is null when not known.
+     * One snapshot. [counters] is false when gpumon marks the line counter-free
+     * (source "dxgi"): its first line, and every line when its GPU counter
+     * query could not be opened. [onBattery] is null when not known.
      */
     class Reading(
         val ts: Long,
@@ -52,7 +53,7 @@ internal object HelperJson {
             }
             o.has("adapters") && o.get("adapters").isJsonArray -> Reading(
                 ts = num(o, "ts")?.toLong() ?: System.currentTimeMillis(),
-                counters = str(o, "source") == "pdh",
+                counters = str(o, "source") != "dxgi",
                 adapters = o.getAsJsonArray("adapters").filter { it.isJsonObject }.map { adapter(it.asJsonObject) },
                 processes = (o.get("processes")?.takeIf { it.isJsonArray }?.asJsonArray ?: emptyList<JsonElement>())
                     .filter { it.isJsonObject }.map { process(it.asJsonObject) },
@@ -160,14 +161,28 @@ internal class HelperStream(
 ) {
     /**
      * Adapter lines so far, counted up to 2. The first is the counter-free
-     * line gpumon prints before it reads any counter; the second is the first
-     * with counter data, and from then on the helper counts as working.
+     * line gpumon prints before it reads any counter.
      */
     @Volatile
     var snapshots = 0
         private set
 
-    val working: Boolean get() = snapshots >= 2
+    /**
+     * True from the first line after the first that has counter data. When
+     * gpumon opened its GPU counter query, that is its second line, and every
+     * later line has counter data too, whatever the GPUs are doing. When the
+     * query could not be opened, no line has any (source "dxgi"), so the
+     * helper never counts as working; GPU Monitor for VS Code has the same
+     * rule.
+     */
+    @Volatile
+    var working = false
+        private set
+
+    /** True once a line after the first came without counter data (see [working]). */
+    @Volatile
+    var counterFree = false
+        private set
 
     /** How many adapters DXGI listed, hidden ones included, from the latest diag line; null before the first. */
     private var dxgiCount: Int? = null
@@ -225,6 +240,7 @@ internal class HelperStream(
                 // The first line comes before the counters are open: adapters and
                 // power states only, no readings, so nothing is shown from it.
                 if (first) return null
+                if (l.counters) working = true else counterFree = true
                 held = null
                 if (!holdTried && dxgiCount == null && l.counters && HelperJson.listed(l.adapters).isEmpty()) {
                     holdTried = true
