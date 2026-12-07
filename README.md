@@ -71,6 +71,68 @@ Measured on a Windows laptop with an Intel iGPU and an NVIDIA GPU. The helper ro
 
 `tools/measure-collector.ps1` measures the PowerShell collector's CPU, memory and child-process spawns.
 
+## Measured: a simulated day
+
+`./gradlew soak` replays a day of use through the plugin's collector code and fails if something grows. It is a plain program in `src/test/kotlin/com/nubaid/gpumonitor/soak`, not a test: `test`, `check` and CI do not run it, and it is not in the plugin. It runs on Linux only, because the programs it starts are bash stand-ins. `./gradlew soak --args="--runs 5"` prints the median of five runs. One run takes about 3 minutes under `nice -n 19`. It uses three JVMs with the serial collector and a 256 MB heap: one per code path for the heap at first use, and one for the day.
+
+**What the day replays.** Two copies of the plugin's service run side by side. They are wired as `GpuMonitorService` wires its parts, in a copy (`SoakService`), because the service itself would use the real `nvidia-smi` and the IDE's executors. One takes the Windows path: the helper, the collector script and the long-running `nvidia-smi` are bash stand-ins that print generated readings. The other takes the Linux path: the poller, with a one-shot `nvidia-smi` stand-in. The readings are for a generic Intel iGPU and a generic NVIDIA GPU, about one every 4 ms. The NVIDIA rule and its reader run on a clock 500 times faster than real time, so a reading comes about every 1.8 s of that time. The service's other delays are shortened: the idle stop to 40 ms, the restart back-off to 20 to 200 ms, the helper's start-up limits to 1.5 s.
+
+- 200 rounds of ordinary use. A second project is open for 4 rounds out of every 8, with its status-bar widget's listener. The dashboard is shown and hidden, which turns the process table on and off. Every 10 rounds every project closes, the collector stops when idle, and it starts again when a project opens. Every 10 rounds the plugin is unloaded and loaded, and the helper behaves differently after each load, in a cycle of nine. It works, or exits after about 250 readings and is restarted, or exits before its first counter reading (the collector script takes over), or prints nothing until its first-line limit, or finds no DXGI adapter, or fails its hash check, or is missing.
+- 100 rounds with idle gaps. Each round opens a project, takes 60 readings, closes everything, waits for the idle stop and skips 20 minutes of the fast clock.
+- The helper stand-in's NVIDIA GPU works, stays awake and idle for 24 minutes, sleeps, reports a sleep state just after `nvidia-smi` starts, idles on battery, has no power state, and sleeps with the power source unknown. In the median day the sensors paused 98 times, resumed 35 times, took 9 five-minute reads, and were left off 18 times because the GPU slept.
+- Each round of ordinary use waits for 80 readings on each path. A day delivers about 29,700 snapshots through the helper path (or the collector script after a hand-over) and 60,000 through the poller.
+
+**What it checks.** After each round it forces four full collections and records the measures in the table below. For each it prints the first, median and last value, and the slope per round: a least-squares fit over the second half of the pass, so that warm-up does not count. It exits with an error when a slope is above its threshold:
+
+- 1 KB per round for the heap and for direct memory;
+- 0.1 per round for loaded classes;
+- for counts, 0.05 per round in ordinary use, which samples while the collectors run (0.1 for open files), and 0.02 per round in the idle pass, which samples with everything stopped.
+
+After each unload it waits until no `GpuMonitor-*` thread, task on the scheduler, future in `ScheduledTasks`, child process, private folder, listener or user of a private copy is left. It fails if one is still there after 10 s, if an idle stop does not come within 10 s, or if an unloaded service is never collected. `--plant-leak` checks the script itself: every round it adds a listener holding 16 KB and never removes it. With 100 and 20 rounds the soak then failed: heap +17 KB per round, registrations not undone +1 per round, up to 9 unloaded services not collected, and no idle stop came, because the listener keeps the collector wanted.
+
+**Results.** Median of 5 runs. The heap here is the whole soak JVM after GC, with the harness and the stand-in data; the plugin's own part is in the next table.
+
+| Measure | Ordinary use: first / median / last | Slope per round | Idle gaps: first / median / last | Slope per round |
+|---|---|---|---|---|
+| Heap after GC (KB) | 3030 / 3004 / 3042 | -0.063 | 2956 / 2960 / 2960 | 0.093 |
+| Direct buffer memory (KB) | 320 / 320 / 320 | 0 | 320 / 320 / 320 | 0 |
+| Loaded classes | 2257 / 2279 / 2281 | 0.030 | 2283 / 2284 / 2284 | 0 |
+| Threads, without the JDK's process reapers | 20 / 20 / 21 | 0.001 | 19 / 19 / 19 | 0 |
+| `GpuMonitor-*` threads | 1 / 1 / 2 | 0.001 | 0 / 0 / 0 | 0 |
+| Tasks on the scheduler | 1 / 1 / 1 | 0.002 | 0 / 0 / 0 | 0 |
+| Futures in `ScheduledTasks` | 1 / 1 / 1 | -0.002 | 0 / 0 / 0 | 0 |
+| Open file descriptors | 16 / 14 / 16 | -0.007 | 11 / 11 / 11 | 0 |
+| Child processes | 1 / 1 / 2 | -0.001 | 0 / 0 / 0 | 0 |
+| Listeners on the services | 4 / 4 / 6 | -0.001 | 0 / 0 / 0 | 0 |
+| Private folders | 1 / 1 / 1 | -0.005 | 1 / 1 / 1 | -0.010 |
+| Rows in `nvidia-smi`'s per-GPU table | 0 / 0 / 2 | 0.002 | 0 / 0 / 0 | 0 |
+| Unloaded services not yet collected | 0 / 0 / 0 | 0 | 0 / 0 / 0 | 0 |
+
+Every measure was flat in every run, and nothing was left after any of the 29 unloads each run checks. Listener registrations not undone matched the listeners. The largest slopes in ordinary use across the five runs were 0.10 KB per round for the heap, 0.03 for loaded classes and 0.006 for a count. In the idle pass the heap's slope was 0.09 to 0.12 KB per round in every run. The heap stays level within each 10-round load and moves only at reloads, at the same rounds in every run. It is about 10 KB lower in rounds 60 to 79, the two loads in which the helper never starts (failed hash check, missing), and back at about 2960 KB after. That dip in the second half gives the slope. With no reloads in the passes (`--reload-every 1000`, a diagnostic), the heap went from 2944 to 2951 KB over the first 28 of 200 idle rounds and then stayed at 2951 to 2952 KB (slope 0.008 KB per round). One private folder stays while the plugin is loaded, since each collector is copied once per session; it is removed at unload.
+
+**Heap held by the plugin.** After GC, as differences from the harness alone, median of 5 runs, a fresh JVM each:
+
+| | Windows path (helper) | Linux path (poller) |
+|---|---|---|
+| Right after activation | +19 KB, +48 classes | +10 KB, +31 classes |
+| After first use (a widget and the dashboard, 30 snapshots) | +557 KB, +432 classes | +72 KB, +93 classes |
+| After closing everything, idle stop done | +482 KB, +439 classes | +71 KB, +95 classes |
+| After unload | +496 KB, +456 classes | +94 KB, +112 classes |
+
+What is left after unload is the JDK's data for the classes that were loaded, and the soak keeps them loaded: class objects, their strings, method handles. In a class histogram after unload on the Windows path (a separate diagnostic run), objects of the plugin's, gson's and Kotlin's own classes came to about 2 KB of the difference: the plugin's singletons and gson's built-in type adapters. One more thread is left after use on the Windows path: a JDK process reaper, not a `GpuMonitor-*` thread.
+
+The Windows path also holds 64 KB of direct memory after first use. The JDK keeps a temporary direct buffer in each thread that reads a file channel into a heap buffer, and the hash check reads the copy in 64 KB blocks. The buffer went when the soak's threads were ended, and in the day the direct memory stayed at 320 KB in every round. This was not changed.
+
+**On what.** One laptop: Intel Core Ultra 7 255H, 14 CPUs visible, 15 GB, Linux 6.18 under WSL2. JDK 21.0.13 (Eclipse Temurin, the build's toolchain), serial collector. The stand-ins run in bash 5.3.
+
+**What it cannot see.**
+
+- Windows: `gpumon.exe`, PowerShell, the real `nvidia-smi` and the Windows access rules of the private folders. The stand-ins run the plugin's code that starts, reads, checks and ends them, on Linux.
+- `GpuMonitorService` itself: the soak runs a copy of its wiring, which has to be kept in step with it.
+- The IDE: its scheduler and pool are stand-ins (a scheduler that drops cancelled tasks, as the IDE's does), and the widget and dashboard are reduced to their listener and text code. The Swing parts (cards, sparklines, the process table) are not built; each sparkline keeps 120 points, which was checked by reading the code.
+- A real unload: the plugin's classes stay loaded, so whether the IDE can release the plugin's class loader is not tested.
+- The memory of a real IDE with the plugin.
+
 ## Build
 
 Uses the IntelliJ Platform Gradle Plugin 2.x targeting 2026.1+ (build 261+). The Gradle JVM needs JDK 17 or newer (built here with JDK 25 and JDK 27); the JDK 21 compile toolchain is auto-downloaded via Foojay.
