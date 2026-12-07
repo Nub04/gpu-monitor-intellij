@@ -85,7 +85,7 @@ internal class HelperCollector(
 
     private val tasks = ScheduledTasks(scheduler)
 
-    /** Whether the log has said that the GPU counters could not be read: once per session, not per helper start. */
+    /** Whether the log has said that the GPU counters could not be read: once per plugin load, not per helper start. */
     private val noCountersLogged = AtomicBoolean(false)
 
     /** Why the helper is not used this session; null while it is. */

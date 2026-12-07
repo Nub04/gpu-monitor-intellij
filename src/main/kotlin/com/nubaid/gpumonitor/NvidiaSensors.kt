@@ -54,8 +54,9 @@ import java.util.TreeMap
  * 10 s after a start, one GPU asleep is enough, and it never starts
  * nvidia-smi.
  *
- * Load and memory always come from the Windows counters through gpumon,
- * which is also how a return to work is noticed while paused. Times are
+ * Load always comes from the Windows counters through gpumon, which is
+ * also how a return to work is noticed while paused; memory too, except
+ * that the merge takes nvidia-smi's while it runs. Times are
  * monotonic milliseconds. Platform-free.
  */
 internal class NvidiaGate {

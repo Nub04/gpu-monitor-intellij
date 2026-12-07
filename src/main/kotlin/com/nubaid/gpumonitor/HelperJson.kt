@@ -178,7 +178,7 @@ internal class HelperStream(
      * counter-free (source "dxgi"): the helper still counts as working and is
      * kept, since it lists the GPUs and the PowerShell collector reads the
      * same counter sets. Its snapshots then carry [GpuSnapshot.noCounters]
-     * and [GpuAdapter.noLoad], and the log says so once per session.
+     * and [GpuAdapter.noLoad], and the log says so once per plugin load.
      */
     val working: Boolean get() = snapshots >= 2
 
@@ -242,7 +242,7 @@ internal class HelperStream(
                     log(
                         "gpumon.exe: the GPU performance counters could not be read, so they give no GPU load and no " +
                             "per-process figures. The GPUs are still listed; an NVIDIA GPU's load is shown only while " +
-                            "nvidia-smi reads it. Said once per IDE session.",
+                            "nvidia-smi reads it. Said once until the plugin is next loaded.",
                     )
                 }
                 held = null
