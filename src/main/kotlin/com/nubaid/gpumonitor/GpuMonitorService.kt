@@ -56,6 +56,8 @@ class GpuMonitorService : Disposable {
     private var disposed = false
 
     init {
+        // A private folder that could not be removed is said once in the IDE log.
+        PrivateCopy.log = { LOG.info(it) }
         // Waits, process starts, hashing and file deletes must never run on
         // the EDT. Checked where they happen, in internal and test mode only.
         // LOG.error rather than the assertion's own exception, which a caller

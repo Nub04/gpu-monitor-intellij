@@ -236,6 +236,23 @@ class PrivateCopyTest {
 
     private val onWindows = System.getProperty("os.name").startsWith("Windows")
 
+    /** Runs a test's clean-up so that its own failure cannot hide the test's. */
+    private fun quietly(vararg cleanUp: () -> Unit) {
+        for (c in cleanUp) runCatching(c)
+    }
+
+    /** A volume where the real path of a file cannot be read, for the length of [body]. */
+    private fun <T> realPathFails(on: Boolean, body: () -> T): T {
+        if (!on) return body()
+        val saved = PrivateCopy.realPath
+        PrivateCopy.realPath = { throw java.io.IOException("real path not available on this volume") }
+        try {
+            return body()
+        } finally {
+            PrivateCopy.realPath = saved
+        }
+    }
+
     /** Removes [dir] without going through any link inside it, as a test cleanup. */
     private fun removeTree(dir: Path) {
         if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) return
@@ -254,7 +271,7 @@ class PrivateCopyTest {
      * top of the temp folder, and one inside a plugin folder, each pointing at
      * a folder outside that holds a file. [make] makes one link.
      */
-    private fun linksAreNotFollowed(make: (link: Path, target: Path) -> Unit) {
+    private fun linksAreNotFollowed(realPathFails: Boolean = false, make: (link: Path, target: Path) -> Unit) {
         val sub = Files.createTempDirectory(root, "links-")
         val outsideTop = leftOver(root, "outside-")
         val outsideInner = leftOver(root, "outside-")
@@ -263,47 +280,109 @@ class PrivateCopyTest {
             make(top, outsideTop)
             val inner = leftOver(sub, "gpu-monitor-helper-")
             make(inner.resolve("out"), outsideInner)
-            CollectorScript.copy(sub, "script".toByteArray()).delete()
+            realPathFails(realPathFails) { CollectorScript.copy(sub, "script".toByteArray()).delete() }
             assertTrue("file behind the top-level link", Files.exists(outsideTop.resolve("f")))
             assertTrue("file behind the link inside a plugin folder", Files.exists(outsideInner.resolve("f")))
             assertFalse("top-level link left", Files.exists(top, LinkOption.NOFOLLOW_LINKS))
             assertFalse("plugin folder with a link inside left", Files.exists(inner, LinkOption.NOFOLLOW_LINKS))
         } finally {
-            removeTree(sub)
-            removeTree(outsideTop)
-            removeTree(outsideInner)
+            quietly({ removeTree(sub) }, { removeTree(outsideTop) }, { removeTree(outsideInner) })
+        }
+    }
+
+    private fun symlink(link: Path, target: Path) {
+        try {
+            Files.createSymbolicLink(link, target)
+        } catch (e: java.nio.file.FileSystemException) {
+            assumeTrue("this system refused to make a symbolic link ($e)", false)
+        } catch (e: UnsupportedOperationException) {
+            assumeTrue("this file system has no symbolic links ($e)", false)
         }
     }
 
     @Test
     fun `the clean-up never follows a symbolic link out of the temp folder`() {
-        linksAreNotFollowed { link, target ->
-            try {
-                Files.createSymbolicLink(link, target)
-            } catch (e: java.nio.file.FileSystemException) {
-                assumeTrue("this system refused to make a symbolic link ($e)", false)
-            } catch (e: UnsupportedOperationException) {
-                assumeTrue("this file system has no symbolic links ($e)", false)
-            }
-        }
+        linksAreNotFollowed(make = ::symlink)
+    }
+
+    @Test
+    fun `the clean-up never follows a symbolic link also where real paths cannot be read`() {
+        linksAreNotFollowed(realPathFails = true, make = ::symlink)
     }
 
     @Test
     fun `on Windows the clean-up never goes through a junction`() {
         assumeTrue("Windows only", onWindows)
-        linksAreNotFollowed { link, target ->
-            val cmd = (System.getenv("SystemRoot") ?: "C:\\Windows") + "\\System32\\cmd.exe"
-            val p = ProcessBuilder(cmd, "/c", "mklink", "/J", link.toString(), target.toString()).redirectErrorStream(true).start()
-            val out = p.inputStream.readBytes().decodeToString()
-            assertEquals("mklink /J: $out", 0, p.waitFor())
-            // What this JDK reports for a junction, printed to the test log.
-            val a = Files.readAttributes(link, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-            println(
-                "[report] junction ${link.fileName}: isDirectory=${a.isDirectory} isSymbolicLink=${a.isSymbolicLink} " +
-                    "isOther=${a.isOther} isRegularFile=${a.isRegularFile}; Files.isDirectory (following)=${Files.isDirectory(link)}, " +
-                    "Files.isSymbolicLink=${Files.isSymbolicLink(link)}",
-            )
+        linksAreNotFollowed(make = ::junction)
+    }
+
+    @Test
+    fun `on Windows the clean-up never goes through a junction also where real paths cannot be read`() {
+        assumeTrue("Windows only", onWindows)
+        linksAreNotFollowed(realPathFails = true, make = ::junction)
+    }
+
+    @Test
+    fun `where real paths cannot be read, folders are still emptied and removed`() {
+        // Some RAM disks and network redirectors make toRealPath fail on Windows.
+        val sub = Files.createTempDirectory(root, "no-real-path-")
+        try {
+            val stale = leftOver(sub, "gpu-monitor-helper-")
+            leftOver(stale, "inner-")
+            val mine = copy()
+            realPathFails(true) {
+                PrivateCopy.deleteStale(sub, PrivateCopy.PLUGIN_PREFIXES)
+                mine.delete(waitMs = 0)
+            }
+            assertFalse("left-over folder", Files.exists(stale, LinkOption.NOFOLLOW_LINKS))
+            assertFalse("this session's copy after delete", Files.exists(mine.dir, LinkOption.NOFOLLOW_LINKS))
+        } finally {
+            quietly({ removeTree(sub) })
         }
+    }
+
+    @Test
+    fun `a folder that cannot be removed is said once in the log`() {
+        val sub = Files.createTempDirectory(root, "stuck-")
+        assumeTrue("needs POSIX permissions", Files.getFileStore(sub).supportsFileAttributeView("posix"))
+        val locked = mutableListOf<Path>()
+        val said = mutableListOf<String>()
+        val saved = PrivateCopy.log
+        PrivateCopy.log = { said += it }
+        PrivateCopy.leftBehindSaid.set(false)
+        try {
+            // A folder whose contents cannot be removed: its inner folder may not be written.
+            repeat(2) {
+                val inner = leftOver(leftOver(sub, "gpu-monitor-helper-"), "inner-")
+                Files.setPosixFilePermissions(inner, PosixFilePermissions.fromString("r-x------"))
+                locked.add(inner)
+            }
+            assumeFalse("running with rights that ignore permissions", Files.isWritable(locked[0]))
+            PrivateCopy.deleteStale(sub, PrivateCopy.PLUGIN_PREFIXES)
+            PrivateCopy.deleteStale(sub, PrivateCopy.PLUGIN_PREFIXES)
+            assertTrue(Files.exists(locked[0]))
+            // Two folders left, two clean-ups: one line.
+            assertEquals(said.toString(), 1, said.size)
+            assertTrue(said[0], said[0].contains("could not be removed") && said[0].contains("gpu-monitor-helper-"))
+        } finally {
+            PrivateCopy.log = saved
+            for (p in locked) quietly({ Files.setPosixFilePermissions(p, PosixFilePermissions.fromString("rwx------")); Unit })
+            quietly({ removeTree(sub) })
+        }
+    }
+
+    private fun junction(link: Path, target: Path) {
+        val cmd = (System.getenv("SystemRoot") ?: "C:\\Windows") + "\\System32\\cmd.exe"
+        val p = ProcessBuilder(cmd, "/c", "mklink", "/J", link.toString(), target.toString()).redirectErrorStream(true).start()
+        val out = p.inputStream.readBytes().decodeToString()
+        assertEquals("mklink /J: $out", 0, p.waitFor())
+        // What this JDK reports for a junction, printed to the test log.
+        val a = Files.readAttributes(link, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        println(
+            "[report] junction ${link.fileName}: isDirectory=${a.isDirectory} isSymbolicLink=${a.isSymbolicLink} " +
+                "isOther=${a.isOther} isRegularFile=${a.isRegularFile}; Files.isDirectory (following)=${Files.isDirectory(link)}, " +
+                "Files.isSymbolicLink=${Files.isSymbolicLink(link)}",
+        )
     }
 
     @Test
@@ -318,7 +397,7 @@ class PrivateCopyTest {
             assertTrue(Files.exists(c.file))
             c.delete()
         } finally {
-            removeTree(sub)
+            quietly({ removeTree(sub) })
         }
     }
 

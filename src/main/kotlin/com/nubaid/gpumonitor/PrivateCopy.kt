@@ -104,7 +104,11 @@ internal class PrivateCopy private constructor(
             val end = System.nanoTime() + waitMs * 1_000_000
             while (true) {
                 deleteTree(dir)
-                if (!Files.exists(dir) || System.nanoTime() >= end) return
+                if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) return
+                if (System.nanoTime() >= end) {
+                    sayIfLeft(dir)
+                    return
+                }
                 try {
                     Thread.sleep(50)
                 } catch (_: InterruptedException) {
@@ -194,7 +198,10 @@ internal class PrivateCopy private constructor(
                     s.forEach {
                         val a = runCatching { Files.readAttributes(it, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
                             ?: return@forEach
-                        if ((a.isDirectory || a.isSymbolicLink || a.isOther) && it.toAbsolutePath() !in inUse) deleteTree(it)
+                        if ((a.isDirectory || a.isSymbolicLink || a.isOther) && it.toAbsolutePath() !in inUse) {
+                            deleteTree(it)
+                            sayIfLeft(it)
+                        }
                     }
                 }
             }
@@ -246,10 +253,39 @@ internal class PrivateCopy private constructor(
             }
         }
 
-        private fun plainDirectory(d: Path): Boolean = runCatching {
+        /** How a real path is read; tests replace it to play a volume where that fails. */
+        @Volatile
+        internal var realPath: (Path) -> Path = { it.toRealPath() }
+
+        /**
+         * The caller has read [d]'s attributes without following links: not a
+         * symbolic link, not "other". Where the real path can be read, it must
+         * also be the parent's real path plus [d]'s name. Where it cannot (some
+         * RAM disks and network redirectors on Windows), the attributes decide,
+         * so such a volume does not keep a folder per session.
+         */
+        private fun plainDirectory(d: Path): Boolean {
             val parent = d.toAbsolutePath().parent ?: return false
-            d.toRealPath() == parent.toRealPath().resolve(d.fileName.toString())
-        }.getOrDefault(false)
+            val (real, parentReal) = runCatching { realPath(d) to realPath(parent) }.getOrNull() ?: return true
+            return real == parentReal.resolve(d.fileName.toString())
+        }
+
+        /** Where to say that a folder could not be removed; the IDE service sets the IDE log. */
+        @Volatile
+        internal var log: (String) -> Unit = {}
+
+        /** Whether that has been said in this plugin load; internal for tests. */
+        internal val leftBehindSaid = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /** Say once per plugin load that a folder is still there after its removal was tried. */
+        private fun sayIfLeft(dir: Path) {
+            if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS) && leftBehindSaid.compareAndSet(false, true)) {
+                log(
+                    "GPU Monitor: the private folder ${dir.fileName} in the IDE's temp folder could not be removed; " +
+                        "it is tried again at the next start of a collector. Said once until the plugin is next loaded.",
+                )
+            }
+        }
     }
 }
 
