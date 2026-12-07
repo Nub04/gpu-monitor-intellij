@@ -56,12 +56,12 @@
   {
    "name": "NVIDIA GeForce RTX 3090",
    "pnp": "PCI\\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\\0",
-   "driver": "10.0.26100.1150"
+   "driver": "10.0.10000.1"
   },
   {
    "name": "NVIDIA GeForce RTX 3090",
    "pnp": "PCI\\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\\1",
-   "driver": "10.0.26100.1150"
+   "driver": "10.0.10000.1"
   }
  ],
  "samples": [

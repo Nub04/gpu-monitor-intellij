@@ -143,8 +143,8 @@ class CollectorWindowsTest {
     private fun resource(path: String): ByteArray =
         javaClass.getResourceAsStream(path)!!.use { it.readBytes() }
 
-    private val arc = "Intel(R) Arc(TM) 140T GPU (16GB)"
-    private val rtx = "NVIDIA GeForce RTX 5060 Laptop GPU"
+    private val arc = "Intel(R) Arc(TM) Graphics"
+    private val rtx = "NVIDIA GeForce RTX Laptop GPU"
 
     @Test(timeout = 120_000)
     fun `Windows Sandbox lists its two GPU-PV adapters once each`() {

@@ -58,7 +58,7 @@
   {
    "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
    "pnp": "PCI\\VEN_10DE&DEV_28E0&SUBSYS_8B2D103C&REV_A1\\0",
-   "driver": "32.0.15.6094"
+   "driver": "31.0.15.1002"
   }
  ],
  "samples": [

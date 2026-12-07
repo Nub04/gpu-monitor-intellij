@@ -32,7 +32,7 @@ class ParsingTest {
 
     @Test
     fun `real collector output parses`() {
-        // Captured from gpu-collector.ps1 on Windows (Intel Arc iGPU + RTX 5060 laptop GPU).
+        // Captured from gpu-collector.ps1 on Windows (Intel Arc iGPU + NVIDIA RTX laptop GPU).
         val line = javaClass.getResourceAsStream("/collector-sample.jsonl")!!
             .readBytes().toString(Charsets.UTF_8).trim()
         val snap = SnapshotParser.parse(line)!!
@@ -43,7 +43,7 @@ class ParsingTest {
         assertEquals("intel", igpu.vendor)
         assertEquals("nvidia", dgpu.vendor)
         assertEquals("dxgi+nvml+perf-counters", dgpu.source)
-        assertEquals(8151.0, dgpu.memTotalMB!!, 0.0)
+        assertEquals(8188.0, dgpu.memTotalMB!!, 0.0)
         assertNull(dgpu.fanPct)
         assertEquals(true, snap.processes.isNotEmpty())
     }
@@ -57,12 +57,12 @@ class ParsingTest {
 
     @Test
     fun `nvidia-smi gpu rows parse with N-A fields as null`() {
-        val out = "0, NVIDIA GeForce RTX 5060 Laptop GPU, 3, 30, 352, 8151, 55.69, 9.87, [N/A], 180, 405, [N/A]\n" +
+        val out = "0, NVIDIA GeForce RTX Laptop GPU, 3, 30, 352, 8188, 55.69, 9.87, [N/A], 180, 405, [N/A]\n" +
             "garbage line\n"
         val gpus = NvidiaSmiCsv.parseGpus(out)
         assertEquals(1, gpus.size)
         val g = gpus[0]
-        assertEquals("NVIDIA GeForce RTX 5060 Laptop GPU", g.name)
+        assertEquals("NVIDIA GeForce RTX Laptop GPU", g.name)
         assertEquals(3.0, g.util, 0.0)
         assertEquals(352.0, g.memUsedMB!!, 0.0)
         assertEquals(55.69, g.tempC!!, 0.0)

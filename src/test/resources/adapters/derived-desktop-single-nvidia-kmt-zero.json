@@ -38,7 +38,7 @@
   {
    "name": "NVIDIA GeForce RTX 4070",
    "pnp": "PCI\\VEN_10DE&DEV_2786&SUBSYS_51621462&REV_A1\\0",
-   "driver": "32.0.15.6094"
+   "driver": "31.0.15.1002"
   }
  ],
  "samples": [

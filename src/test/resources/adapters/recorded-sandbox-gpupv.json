@@ -1,47 +1,47 @@
 {
- "description": "Recorded in Windows Sandbox on a laptop with an Intel Arc 140T iGPU and an RTX 5060 Laptop GPU. Both reach the guest as GPU-PV render adapters; DXGI also lists a display-only software adapter and the Remote Display Adapter (indirect display) under the iGPU name, and the guest counters only know the Basic Render Driver. The 0.1.3 collector listed four adapters here. PCI instance IDs are replaced by row numbers.",
+ "description": "Recorded in Windows Sandbox on a laptop with an Intel Arc iGPU and an NVIDIA RTX laptop GPU. Both reach the guest as GPU-PV render adapters; DXGI also lists a display-only software adapter and the Remote Display Adapter (indirect display) under the iGPU name, and the guest counters only know the Basic Render Driver. The 0.1.3 collector listed four adapters here. PCI instance IDs are replaced by row numbers. GPU names, device and subsystem IDs, driver versions and memory sizes are replaced with generic values.",
  "dxgi": [
   {
-   "name": "Intel(R) Arc(TM) 140T GPU (16GB)",
+   "name": "Intel(R) Arc(TM) Graphics",
    "vendorId": "0x8086",
-   "deviceId": "0x7D51",
+   "deviceId": "0x1001",
    "subSysId": "0x00000000",
    "revision": 0,
    "dedicatedMB": 128,
-   "sharedMB": 18327,
+   "sharedMB": 16384,
    "luidKey": "0_2b384",
    "flags": "0x0"
   },
   {
-   "name": "NVIDIA GeForce RTX 5060 Laptop GPU",
+   "name": "NVIDIA GeForce RTX Laptop GPU",
    "vendorId": "0x10DE",
-   "deviceId": "0x2D19",
+   "deviceId": "0x2001",
    "subSysId": "0x00000000",
    "revision": 0,
-   "dedicatedMB": 7899,
-   "sharedMB": 18327,
+   "dedicatedMB": 8192,
+   "sharedMB": 16384,
    "luidKey": "0_2f9b1",
    "flags": "0x0"
   },
   {
-   "name": "Intel(R) Arc(TM) 140T GPU (16GB)",
+   "name": "Intel(R) Arc(TM) Graphics",
    "vendorId": "0x8086",
-   "deviceId": "0x7D51",
+   "deviceId": "0x1001",
    "subSysId": "0x00000000",
    "revision": 0,
    "dedicatedMB": 128,
-   "sharedMB": 18327,
+   "sharedMB": 16384,
    "luidKey": "0_446f",
    "flags": "0x0"
   },
   {
-   "name": "Intel(R) Arc(TM) 140T GPU (16GB)",
+   "name": "Intel(R) Arc(TM) Graphics",
    "vendorId": "0x8086",
-   "deviceId": "0x7D51",
+   "deviceId": "0x1001",
    "subSysId": "0x00000000",
    "revision": 0,
    "dedicatedMB": 128,
-   "sharedMB": 18327,
+   "sharedMB": 16384,
    "luidKey": "0_5c326",
    "flags": "0x0"
   },
@@ -86,19 +86,19 @@
  ],
  "wmi": [
   {
-   "name": "Intel(R) Arc(TM) 140T GPU (16GB)",
+   "name": "Intel(R) Arc(TM) Graphics",
    "pnp": "PCI\\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\\0",
-   "driver": "10.0.26100.1150"
+   "driver": "10.0.10000.1"
   },
   {
-   "name": "NVIDIA GeForce RTX 5060 Laptop GPU",
+   "name": "NVIDIA GeForce RTX Laptop GPU",
    "pnp": "PCI\\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\\1",
-   "driver": "10.0.26100.1150"
+   "driver": "10.0.10000.1"
   },
   {
    "name": "Microsoft Remote Display Adapter",
    "pnp": "SWD\\REMOTEDISPLAYENUM\\RDPIDD_INDIRECTDISPLAY&SESSIONID_0001",
-   "driver": "10.0.26100.9818"
+   "driver": "10.0.10000.2"
   }
  ],
  "samples": [

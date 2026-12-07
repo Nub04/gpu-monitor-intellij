@@ -56,7 +56,7 @@
   {
    "name": "NVIDIA GeForce RTX 4050 Laptop GPU",
    "pnp": "PCI\\VEN_10DE&DEV_28A1&SUBSYS_0B141028&REV_A1\\0",
-   "driver": "32.0.15.6094"
+   "driver": "31.0.15.1002"
   }
  ],
  "samples": [

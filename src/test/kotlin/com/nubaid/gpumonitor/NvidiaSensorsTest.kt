@@ -107,7 +107,7 @@ class NvidiaSensorsTest {
 
     private val igpu = GpuAdapter(id = 0, name = "iGPU", vendor = "intel", integrated = true, util = 4.0)
     private val dgpu = GpuAdapter(id = 1, name = "NVIDIA GeForce RTX Laptop GPU", vendor = "nvidia", util = 3.0, memUsedMB = 300.0, memTotalMB = 8192.0)
-    private val row = GpuAdapter(name = "NVIDIA GeForce RTX Laptop GPU", vendor = "nvidia", util = 7.0, memUsedMB = 320.0, memTotalMB = 8151.0,
+    private val row = GpuAdapter(name = "NVIDIA GeForce RTX Laptop GPU", vendor = "nvidia", util = 7.0, memUsedMB = 320.0, memTotalMB = 8000.0,
         tempC = 52.0, powerW = 7.6, coreClockMHz = 180.0, memClockMHz = 405.0, memUtil = 1.0, source = "nvidia-smi")
 
     @Test
@@ -123,7 +123,7 @@ class NvidiaSensorsTest {
         // The busier of the two windows, as the PowerShell collector shows it.
         assertEquals(7.0, d.util, 0.0)
         assertEquals(320.0, d.memUsedMB!!, 0.0)
-        assertEquals(8151.0, d.memTotalMB!!, 0.0)
+        assertEquals(8000.0, d.memTotalMB!!, 0.0)
         assertEquals("gpumon+nvidia-smi", d.source)
         assertNull(d.sensors)
     }
