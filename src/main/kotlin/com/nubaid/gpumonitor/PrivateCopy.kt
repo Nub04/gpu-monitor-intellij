@@ -3,10 +3,14 @@ package com.nubaid.gpumonitor
 import com.sun.nio.file.ExtendedOpenOption
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.OpenOption
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.AclEntry
 import java.nio.file.attribute.AclEntryFlag
 import java.nio.file.attribute.AclEntryPermission
@@ -178,15 +182,20 @@ internal class PrivateCopy private constructor(
         /**
          * Remove the folders directly under [root] whose names start with one
          * of [prefixes] and that an earlier IDE session left behind. A folder
-         * of a copy made in this session and not deleted yet is kept. A link
-         * is removed itself; what it points to is never walked into.
+         * of a copy made in this session and not deleted yet is kept. A link of
+         * any kind (a symbolic link, or on Windows a junction or other reparse
+         * point) is removed itself and never gone through ([deleteTree]).
          */
         fun deleteStale(root: Path, prefixes: Collection<String>) {
             BlockingCheck.check("delete")
             if (!Files.isDirectory(root)) return
             runCatching {
                 Files.newDirectoryStream(root) { p -> prefixes.any { p.fileName.toString().startsWith(it) } }.use { s ->
-                    s.forEach { if (Files.isDirectory(it) && it.toAbsolutePath() !in inUse) deleteTree(it) }
+                    s.forEach {
+                        val a = runCatching { Files.readAttributes(it, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
+                            ?: return@forEach
+                        if ((a.isDirectory || a.isSymbolicLink || a.isOther) && it.toAbsolutePath() !in inUse) deleteTree(it)
+                    }
                 }
             }
         }
@@ -198,11 +207,49 @@ internal class PrivateCopy private constructor(
 
         private fun hex(b: ByteArray): String = b.joinToString("") { "%02x".format(it) }
 
+        /**
+         * Remove [dir] and what is in it, never going through a link. The walk
+         * reads attributes without following links, and descends only into a
+         * folder that is a plain directory: not a symbolic link, not "other"
+         * (on Windows a junction or other reparse point reads as a directory
+         * and as other), and whose real path is its parent's real path plus
+         * its own name, which a link of a kind the JDK does not report fails.
+         * Anything else, or anything whose attributes cannot be read, is
+         * removed itself, which for a link removes only the link.
+         */
         private fun deleteTree(dir: Path) {
             runCatching {
-                Files.walk(dir).use { s -> s.sorted(Comparator.reverseOrder()).forEach { runCatching { Files.delete(it) } } }
+                Files.walkFileTree(dir, object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(d: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        if (attrs.isSymbolicLink || attrs.isOther || !plainDirectory(d)) {
+                            runCatching { Files.delete(d) }
+                            return FileVisitResult.SKIP_SUBTREE
+                        }
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFile(f: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        runCatching { Files.delete(f) }
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFileFailed(f: Path, e: java.io.IOException): FileVisitResult {
+                        runCatching { Files.delete(f) }
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun postVisitDirectory(d: Path, e: java.io.IOException?): FileVisitResult {
+                        runCatching { Files.delete(d) }
+                        return FileVisitResult.CONTINUE
+                    }
+                })
             }
         }
+
+        private fun plainDirectory(d: Path): Boolean = runCatching {
+            val parent = d.toAbsolutePath().parent ?: return false
+            d.toRealPath() == parent.toRealPath().resolve(d.fileName.toString())
+        }.getOrDefault(false)
     }
 }
 
