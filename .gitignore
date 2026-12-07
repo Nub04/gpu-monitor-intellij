@@ -1,4 +1,3 @@
-node_modules/
 out/
 dist/
 build/
@@ -6,6 +5,7 @@ build/
 .idea/
 .intellijPlatform/
 .kotlin/
-*.vsix
 hs_err_*.log
 replay_*.log
+# Prebuilt gpumon.exe helpers given to the build (helpers/<rid>/gpumon.exe).
+/helpers/

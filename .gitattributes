@@ -1,0 +1,7 @@
+# Same bytes on every checkout. Windows runners would otherwise convert text
+# files to CRLF, which changes the SHA-256 of the collector copies and breaks
+# the shell script.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.exe binary
