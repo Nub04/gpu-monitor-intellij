@@ -11,6 +11,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Collections
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
@@ -42,6 +43,10 @@ class RealHelperTest {
         rid!!
         val root = Files.createDirectories(Path.of("build/tmp/real-helper")).toAbsolutePath()
         val logged = Collections.synchronizedList(mutableListOf<String>())
+        fun pluginThreads() = Thread.getAllStackTraces().keys.filter { it.isAlive && it.name.startsWith("GpuMonitor") }.toSet()
+        val before = pluginThreads()
+        // Stands in for the IDE's shared scheduler; cancelled tasks leave its queue.
+        val sched = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
         val c = HelperCollector(
             bundle = HelperCollector.Bundle(rid, HelperHashes.forRid(rid)) { javaClass.getResourceAsStream("/helpers/$rid/gpumon.exe") },
             folderRoot = root,
@@ -51,6 +56,7 @@ class RealHelperTest {
             firstLineTimeoutMs = 15_000,
             log = { logged += it },
             rows = 5,
+            scheduler = sched,
         )
         val snaps = Collections.synchronizedList(mutableListOf<GpuSnapshot>())
         val run = c.start(publish = { snaps += it }, wantsProcesses = { true }, exited = {}, noSnapshot = {})
@@ -80,7 +86,14 @@ class RealHelperTest {
         val ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
         val dir = File(run.command[0]).parentFile
         c.dispose()
+        val scheduled = sched.queue.size
+        val end = System.currentTimeMillis() + 10_000
+        while ((pluginThreads() - before).isNotEmpty() && System.currentTimeMillis() < end) Thread.sleep(50)
+        val left = pluginThreads() - before
+        sched.shutdownNow()
         failure?.let { throw it }
+        assertEquals("tasks still scheduled after dispose", 0, scheduled)
+        assertEquals("threads left after the run closed", emptySet<Thread>(), left)
         assertFalse(run.process.isAlive)
         assertEquals("exit code after stdin closed (took $ms ms)", 0, run.process.exitValue())
         assertTrue("took $ms ms to exit after stdin closed", ms < 2500)

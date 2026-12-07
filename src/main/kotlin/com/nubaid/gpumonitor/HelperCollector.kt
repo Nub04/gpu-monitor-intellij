@@ -3,9 +3,7 @@ package com.nubaid.gpumonitor
 import java.io.InputStream
 import java.nio.file.OpenOption
 import java.nio.file.Path
-import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -72,13 +70,16 @@ internal class HelperCollector(
     /** nvidia-smi for one run, told how to report each process it starts; null without NVIDIA sensors. */
     private val nvidiaSmi: (onSpawn: (Long) -> Unit) -> NvidiaSmiReader? = { null },
     private val readingLimitMs: Long = readingLimitMs(intervalMs),
-    private val scheduler: ScheduledExecutorService = defaultScheduler,
+    /** The IDE's shared scheduler: the start-up limits run on it, and [dispose] cancels those still pending. */
+    scheduler: ScheduledExecutorService,
     private val clock: () -> Long = Monotonic::millis,
     /** The session's copy of gpumon.exe; the IDE passes one that removes it on a pooled thread. */
     private val copy: SharedCopy = SharedCopy(),
 ) {
     /** The helper for this CPU: its rid, compiled-in SHA-256 and bytes in the plugin. */
     class Bundle(val rid: String, val sha256: String, val open: () -> InputStream?)
+
+    private val tasks = ScheduledTasks(scheduler)
 
     /** Why the helper is not used this session; null while it is. */
     @Volatile
@@ -170,7 +171,7 @@ internal class HelperCollector(
             firstMs = firstLineTimeoutMs,
             readingMs = readingLimitMs,
             clock = clock,
-            schedule = { ms, task -> scheduler.schedule(task, ms, TimeUnit.MILLISECONDS).let { f -> AutoCloseable { f.cancel(false) } } },
+            schedule = tasks::once,
             log = log,
         ) { reason ->
             limit.set(reason)
@@ -235,10 +236,14 @@ internal class HelperCollector(
     }
 
     /**
-     * Nothing starts after this. The private copy is removed now, or when the
-     * last run that uses it ends. Does not wait.
+     * Nothing starts after this, and no limit stays scheduled or is scheduled
+     * again. The private copy is removed now, or when the last run that uses
+     * it ends. Does not wait.
      */
-    fun dispose() = copy.dispose()
+    fun dispose() {
+        tasks.cancelAll()
+        copy.dispose()
+    }
 
     private class MissingFromPlugin : Exception()
 
@@ -250,11 +255,6 @@ internal class HelperCollector(
 
         /** How long after its first line the helper may take to send a counter reading: 30 s, or two intervals if longer. */
         fun readingLimitMs(intervalMs: Long): Long = maxOf(30_000L, 2 * intervalMs)
-
-        /** For tests and other callers without the IDE's scheduler. */
-        private val defaultScheduler: ScheduledExecutorService by lazy {
-            Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "GpuMonitor-helper-limits").apply { isDaemon = true } }
-        }
     }
 }
 

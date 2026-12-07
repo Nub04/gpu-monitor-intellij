@@ -90,6 +90,37 @@ class LineProcessTest {
         lp.stop() // idempotent
     }
 
+    private fun alive(name: String) = Thread.getAllStackTraces().keys.any { it.isAlive && it.name == name }
+
+    private fun waitUntil(ms: Long, cond: () -> Boolean): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (!cond() && System.currentTimeMillis() < end) Thread.sleep(20)
+        return cond()
+    }
+
+    @Test(timeout = 30_000)
+    fun `the first-line watchdog thread ends when the child is stopped, not at its deadline`() {
+        // The PowerShell collector's deadline is 60 s; a thread left sleeping
+        // that long holds the plugin's classes after it is unloaded.
+        val lp = LineProcess(sh("exec sleep 60"), "test-stopped", onLine = {}, onExit = {}, firstLineTimeoutMs = 60_000)
+        assertTrue(alive("test-stopped-watchdog"))
+        lp.stop(500)
+        assertTrue("threads left", waitUntil(10_000) { !alive("test-stopped-watchdog") && !alive("test-stopped") })
+    }
+
+    @Test(timeout = 30_000)
+    fun `the first-line watchdog thread ends when the first line comes`() {
+        val lines = LinkedBlockingQueue<String>()
+        val lp = LineProcess(sh("echo up; exec sleep 60"), "test-line", onLine = { lines.add(it) }, onExit = {}, firstLineTimeoutMs = 60_000)
+        try {
+            assertEquals("up", lines.poll(10, TimeUnit.SECONDS))
+            assertTrue("watchdog still waiting", waitUntil(10_000) { !alive("test-line-watchdog") })
+            assertTrue(lp.process.isAlive)
+        } finally {
+            lp.stop()
+        }
+    }
+
     @Test
     fun `a program given by bare name is refused`() {
         // Windows looks for a bare name in the current directory before System32.

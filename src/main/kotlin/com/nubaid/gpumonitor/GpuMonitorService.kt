@@ -11,7 +11,6 @@ import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.concurrency.ThreadingAssertions
 import java.io.File
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Service(Service.Level.APP)
@@ -104,6 +103,7 @@ class GpuMonitorService : Disposable {
             intervalMs = INTERVAL_MS,
             firstLineTimeoutMs = HELPER_FIRST_LINE_TIMEOUT_MS,
             log = { LOG.info(it) },
+            scheduler = AppExecutorUtil.getAppScheduledExecutorService(),
             copy = helperCopy,
             nvidiaSmi = { onSpawn ->
                 NvidiaSmiReader(
@@ -254,18 +254,18 @@ class GpuMonitorService : Disposable {
         }
     }
 
+    /** The Linux and macOS poller's task on the IDE's scheduler; [dispose] cancels it. */
+    private val pollTasks = ScheduledTasks(AppExecutorUtil.getAppScheduledExecutorService())
+
     private fun launchPoller(): AutoCloseable {
         val run = hub.newRun()
-        val future = AppExecutorUtil.getAppScheduledExecutorService().scheduleWithFixedDelay(
-            { runCatching { run.publish(pollFallback(hub.wantsProcesses())) } },
-            0, INTERVAL_MS, TimeUnit.MILLISECONDS
-        )
+        val task = pollTasks.repeat(INTERVAL_MS) { runCatching { run.publish(pollFallback(hub.wantsProcesses())) } }
         return AutoCloseable {
             // Closed first: a poll that is still running cannot publish any more.
             run.close()
             // Interrupting a poll stuck in nvidia-smi is safe: runCmd reports it
             // as interrupted, which starts no back-off, and kills the child.
-            future.cancel(true)
+            task.close()
         }
     }
 
@@ -371,7 +371,8 @@ class GpuMonitorService : Disposable {
     /**
      * Called at IDE exit or plugin unload, possibly on the EDT, so it does not
      * wait. Everything is first marked stopped, so nothing new starts, also
-     * not a start or fallback already under way. Closing the running
+     * not a start or fallback already under way, and every task of the
+     * plugin's on the IDE's scheduler is cancelled. Closing the running
      * collector (nvidia-smi 0.5 s, the helper up to 2 s) and removing the
      * private copies happen on a pooled thread; a copy still in use goes when
      * its run ends. What an IDE exit cuts short is removed in the next
@@ -380,6 +381,7 @@ class GpuMonitorService : Disposable {
     override fun dispose() {
         disposed = true
         val running = supervisor.detach()
+        pollTasks.cancelAll()
         if (windowsLazy.isInitialized()) windows.dispose()
         helperCopy.dispose()
         script.dispose()

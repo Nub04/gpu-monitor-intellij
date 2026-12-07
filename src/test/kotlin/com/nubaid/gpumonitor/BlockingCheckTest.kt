@@ -65,7 +65,7 @@ class BlockingCheckTest {
             idle.release()
             val helper = HelperCollector(
                 bundle = null, folderRoot = root, lockOptions = PrivateCopy.openOptions(), environment = {},
-                intervalMs = 2000, firstLineTimeoutMs = 30_000, log = {}, copy = inUse,
+                intervalMs = 2000, firstLineTimeoutMs = 30_000, log = {}, scheduler = sched, copy = inUse,
             )
             val windows = WindowsCollector(helper, { _, _ -> null }) {}
             var running: AutoCloseable? = null

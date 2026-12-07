@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Test
@@ -14,6 +15,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -34,6 +37,32 @@ class HelperCollectorTest {
     fun setUp() {
         assumeFalse("bash stands in for gpumon.exe", System.getProperty("os.name").startsWith("Windows"))
         marks = Files.createTempDirectory(root, "marks-").toFile()
+    }
+
+    /**
+     * Stands in for the IDE's shared scheduler and counts what is put on it.
+     * Cancelled tasks leave its queue, so the queue holds what is still armed.
+     * The limits in these tests are long; a test that needs one to fire runs
+     * it itself.
+     */
+    private val scheduled = AtomicInteger()
+    private val scheduler = object : ScheduledThreadPoolExecutor(1, { r -> Thread(r, "test-scheduler").apply { isDaemon = true } }) {
+        override fun schedule(command: Runnable, delay: Long, unit: TimeUnit): ScheduledFuture<*> {
+            scheduled.incrementAndGet()
+            return super.schedule(command, delay, unit)
+        }
+    }.apply { removeOnCancelPolicy = true }
+
+    @After
+    fun tearDown() {
+        scheduler.shutdownNow()
+    }
+
+    /** Run the one armed limit now, as the scheduler would at its time. */
+    private fun fireArmed() {
+        val task = scheduler.queue.single()
+        scheduler.remove(task)
+        task.run()
     }
 
     /** A fake helper that prints [out] lines (all fixture lines by default), then [then]. */
@@ -82,6 +111,7 @@ class HelperCollectorTest {
         readingLimitMs = readingLimitMs,
         log = { logged += it },
         nvidiaSmi = nvidiaSmi,
+        scheduler = scheduler,
     )
 
     private class Sink {
@@ -235,25 +265,31 @@ class HelperCollectorTest {
 
     @Test
     fun `a helper stuck after its first line is ended at the counter-reading limit and gives way to PowerShell`() {
-        val c = collector(bundle(fake(out = listOf(lines[0]), then = "exec sleep 30")), firstLineTimeoutMs = 400, readingLimitMs = 600)
+        // The IDE's limits. The test fires the counter-reading limit itself, so
+        // a slow machine changes nothing but how long the first line takes.
+        val c = collector(bundle(fake(out = listOf(lines[0]), then = "exec sleep 30")), firstLineTimeoutMs = 30_000, readingLimitMs = 30_000)
         val s = Sink()
         val run = c.start(s)!!
-        assertTrue(s.noSnapshot.await(8, TimeUnit.SECONDS))
+        // Armed twice: for the first line at the start, then for the first counter reading.
+        assertTrue(waitUntil(20_000) { scheduled.get() == 2 })
+        fireArmed()
+        assertTrue(s.noSnapshot.await(20, TimeUnit.SECONDS))
         assertFalse(run.process.isAlive)
         assertEquals(0, s.exitedCalls.get())
-        assertEquals("gpumon.exe sent no counter reading within 1 s and was ended", c.unusable)
+        assertEquals("gpumon.exe sent no counter reading within 60 s and was ended", c.unusable)
         c.dispose()
     }
 
     @Test
     fun `a helper that prints its first counter reading is not ended by the limits`() {
-        val c = collector(bundle(fake()), firstLineTimeoutMs = 1000, readingLimitMs = 1000)
+        val c = collector(bundle(fake()), firstLineTimeoutMs = 30_000, readingLimitMs = 30_000)
         val s = Sink()
         val run = c.start(s)!!
         try {
-            assertTrue(s.waitFor(1))
-            // Past both limits (2 s from the start).
-            Thread.sleep(2500)
+            assertTrue(s.waitFor(1, 20_000))
+            // Both limits were armed, and once the helper works none is left that could end it.
+            assertTrue("still armed: ${scheduler.queue}", waitUntil(10_000) { scheduler.queue.isEmpty() })
+            assertEquals(2, scheduled.get())
             assertTrue(run.process.isAlive)
             assertNull(c.unusable)
         } finally {
@@ -314,7 +350,7 @@ class HelperCollectorTest {
     fun `a helper that cannot be copied is not used`() {
         // The temp folder is a file, so no folder can be made in it.
         val notADir = Files.createTempFile(root, "file-", ".tmp")
-        val c = HelperCollector(bundle(fake()), notADir.resolve("sub"), PrivateCopy.openOptions(), ChildEnvironment::clean, 2000, 10_000, { logged += it })
+        val c = HelperCollector(bundle(fake()), notADir.resolve("sub"), PrivateCopy.openOptions(), ChildEnvironment::clean, 2000, 10_000, { logged += it }, scheduler = scheduler)
         assertNull(c.start(Sink()))
         assertTrue(c.unusable!!, c.unusable!!.contains("could not be copied"))
         Files.delete(notADir)
@@ -375,6 +411,27 @@ class HelperCollectorTest {
         w.launch({}, { false }, {})!!.close()
         assertEquals(2, ps.starts.get())
         assertEquals(n, logged.size)
+    }
+
+    private fun pluginThreads() = Thread.getAllStackTraces().keys.filter { it.isAlive && it.name.startsWith("GpuMonitor") }.toSet()
+
+    @Test
+    fun `after dispose no limit of the plugin is scheduled and no thread it started is left`() {
+        // As at plugin unload: disposed while the helper still waits for its
+        // first counter reading, so a limit is armed; the IDE closes the
+        // running collector afterwards, on a pooled thread.
+        val before = pluginThreads()
+        val ps = FakePowerShell()
+        val w = WindowsCollector(collector(bundle(fake(out = listOf(lines[0])))), ps::launch) { logged += it }
+        val h = w.launch({}, { false }, {})!!
+        assertTrue(waitUntil(20_000) { scheduled.get() == 2 })
+        assertEquals(1, scheduler.queue.size)
+        w.dispose()
+        assertTrue("still scheduled after dispose: ${scheduler.queue}", scheduler.queue.isEmpty())
+        h.close()
+        assertTrue("left: ${pluginThreads() - before}", waitUntil(10_000) { (pluginThreads() - before).isEmpty() })
+        assertEquals(0, ps.starts.get())
+        assertTrue(scheduler.queue.isEmpty())
     }
 
     private val dxgiFailed = javaClass.getResourceAsStream("/gpumon/derived-dxgi-failed.jsonl")!!.bufferedReader().readLines().filter { it.isNotBlank() }

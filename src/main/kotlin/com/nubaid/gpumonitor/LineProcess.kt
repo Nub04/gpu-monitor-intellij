@@ -2,6 +2,7 @@ package com.nubaid.gpumonitor
 
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -63,14 +64,20 @@ internal class LineProcess(
     @Volatile
     private var sawLine = false
 
+    /**
+     * Released by the first line, by [stop] and when the output ends, so the
+     * first-line watchdog thread ends then instead of at its deadline.
+     */
+    private val watchdogDone = CountDownLatch(1)
+
     init {
         val t = Thread({ pump() }, threadName)
         t.isDaemon = true
         t.start()
         if (firstLineTimeoutMs > 0) {
             val w = Thread({
-                runCatching { Thread.sleep(firstLineTimeoutMs) }
-                if (!sawLine && !stopped) terminate(2000)
+                val released = runCatching { watchdogDone.await(firstLineTimeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(true)
+                if (!released && !sawLine && !stopped) terminate(2000)
             }, "$threadName-watchdog")
             w.isDaemon = true
             w.start()
@@ -82,11 +89,13 @@ internal class LineProcess(
             process.inputStream.bufferedReader(StandardCharsets.UTF_8).useLines { lines ->
                 for (line in lines) {
                     sawLine = true
+                    watchdogDone.countDown()
                     if (stopped) break
                     runCatching { onLine(line) }
                 }
             }
         }
+        watchdogDone.countDown()
         // Close our end of stdin too; otherwise each run leaks a pipe handle.
         closeStdin()
         if (stopped) return
@@ -118,6 +127,7 @@ internal class LineProcess(
     fun stop(graceMs: Long = 2000) {
         BlockingCheck.check("wait")
         stopped = true
+        watchdogDone.countDown()
         if (stopByClosingStdin) {
             // Both waits together stay within graceMs.
             val reapMs = minOf(500L, graceMs / 2)
