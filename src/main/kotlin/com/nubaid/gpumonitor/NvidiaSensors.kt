@@ -12,10 +12,13 @@ import java.util.TreeMap
  * "D3" asleep) and its load without waking it. The rule: the plugin's own
  * reads must not be what keeps the GPU awake for long.
  *
- * - nvidia-smi is never queried on a sample where an NVIDIA GPU reports a
+ * - nvidia-smi is never started on a sample where an NVIDIA GPU reports a
  *   sleep state. It queries every NVIDIA GPU, so one asleep is enough.
  * - Sensors on: they pause when the GPU is found asleep, or after 30 s
- *   without work (load under 1 %), with or without a power state.
+ *   without work (load under 1 %), with or without a power state. The power
+ *   state read in the first 10 s after nvidia-smi starts is not reliable, so
+ *   a sleep state then neither pauses the sensors nor stops nvidia-smi.
+ *   After that a sleep state stops nvidia-smi, also while the GPU works.
  * - Sensors paused: they resume when the GPU works. On AC power (or when the
  *   power source is not known) they also resume when the GPU has stayed
  *   awake for 5 minutes in a row while paused: another program holds it, so
@@ -23,16 +26,32 @@ import java.util.TreeMap
  *   30 s idle pause applies again, and the GPU is watched without reads to
  *   see whether it sleeps. On battery the sensors are read only while the
  *   GPU works.
+ * - Without a power state (older Windows, some VMs, and two identical NVIDIA
+ *   cards, which gpumon cannot tell apart) the sensors follow the load.
  *
- * So once the other program leaves, the plugin keeps the GPU awake for at
- * most 5 more minutes, and with nobody else using it for at most the first
- * 30 s. This assumes Windows powers an idle GPU down within 5 minutes of the
- * last client leaving; a GPU that never sleeps (most desktops) is read 5
- * minutes in every 10 while idle.
+ * So once another program that kept the GPU awake leaves, the plugin keeps
+ * it awake for at most about 5 minutes plus the GPU's own sleep delay longer
+ * than it would have stayed awake anyway: when that program leaves less than
+ * one delay before the paused sensors' 5 minutes awake, the GPU is still
+ * awake, a 5-minute read starts, and the GPU then waits its delay again. The
+ * tests sweep the moment it leaves: 306, 326 and 356 s longer for GPUs that
+ * sleep 10, 30 and 60 s after their last reader. With nobody else using it,
+ * the plugin reads it for the first 30 s only. This assumes Windows powers
+ * an idle GPU down within 5 minutes of the last client leaving; a GPU that
+ * never sleeps (most desktops) is read 5 minutes in every 10 while idle. If
+ * nvidia-smi's own polling shows as 1 % load or more in the counters, the
+ * GPU counts as working and the idle pause never applies.
  *
- * GPU Monitor for VS Code uses the same states but turns the idle pause off
- * for 30 minutes after a held-awake resume and keeps the sensors on when
- * there is no power state; both can let its own reads keep the GPU awake.
+ * GPU Monitor for VS Code uses the same states, with these differences. After
+ * a held-awake resume it turns the idle pause off for 30 minutes, and without
+ * a power state it keeps the sensors on; both can let its own reads keep the
+ * GPU awake. A sleep state does not stop its nvidia-smi while that delivers
+ * readings or in the first 15 s after a start, and stops a silent one once it
+ * has lasted 10 s; it counts the GPUs as asleep only when none reports D0;
+ * and it starts nvidia-smi on a sample where the GPU works even if a sleep
+ * state is reported. Here a sleep state is passed over only in the first
+ * 10 s after a start, one GPU asleep is enough, and it never starts
+ * nvidia-smi.
  *
  * Load and memory always come from the Windows counters through gpumon,
  * which is also how a return to work is noticed while paused. Times are
@@ -56,10 +75,12 @@ internal class NvidiaGate {
 
     /**
      * [powers] and [utils] hold one entry per NVIDIA GPU; [onBattery] is the
-     * helper's power source, null when not known. True when nvidia-smi may be
-     * queried on this sample.
+     * helper's power source, null when not known; [readerAgeMs] is how long
+     * the running nvidia-smi has run, null when none runs. True when
+     * nvidia-smi may be queried on this sample; on a sample with a sleep
+     * state that means only that a running one is kept.
      */
-    fun update(powers: List<String?>, utils: List<Double>, now: Long, onBattery: Boolean? = null): Boolean {
+    fun update(powers: List<String?>, utils: List<Double>, now: Long, onBattery: Boolean? = null, readerAgeMs: Long? = null): Boolean {
         val known = powers.isNotEmpty() && powers.all { it != null }
         val asleep = powers.any { it != null && it != "D0" }
         val awake = known && !asleep
@@ -70,20 +91,23 @@ internal class NvidiaGate {
         lastChange = null
 
         if (reading) {
+            // The power state read in the first 10 s after nvidia-smi starts
+            // is not reliable: a sleep state then does not stop it.
+            val sleeping = asleep && !(readerAgeMs != null && readerAgeMs < START_GRACE_MS)
             val held = !battery && heldUntil?.let { now < it } == true
             val idle = !held && idleSince?.let { now - it >= IDLE_MS } == true
-            if (!busy && (asleep || idle)) {
+            if (!busy && (sleeping || idle)) {
                 reading = false
                 pausedAt = now
                 heldUntil = null
                 lastChange = when {
-                    asleep -> "NVIDIA GPU is asleep; sensors left off"
+                    sleeping -> "NVIDIA GPU is asleep; sensors left off"
                     battery -> "NVIDIA GPU idle for 30 s on battery; sensors paused so it can sleep"
                     else -> "NVIDIA GPU idle for 30 s; sensors paused so it can sleep"
                 }
                 return false
             }
-            return !asleep
+            return !sleeping
         }
         val heldAwake = !battery && awakeSince?.let { now - maxOf(it, pausedAt) >= HELD_AWAKE_MS } == true
         if (busy || heldAwake) {
@@ -98,6 +122,7 @@ internal class NvidiaGate {
 
     companion object {
         const val IDLE_MS = 30_000L
+        const val START_GRACE_MS = 10_000L
         const val HELD_AWAKE_MS = 300_000L
         const val HELD_READ_MS = 300_000L
     }
@@ -108,8 +133,14 @@ internal interface NvidiaSmiSource {
     /** False when nvidia-smi is not installed. */
     val available: Boolean
 
-    /** Called on every sample the gate allows: keep the readings coming. */
-    fun request()
+    /**
+     * Called on every sample the gate allows: keep the readings coming. A
+     * new nvidia-smi is started only when [mayStart].
+     */
+    fun request(mayStart: Boolean = true)
+
+    /** How long the running nvidia-smi has run, by the source's clock; null when none runs. */
+    fun runningForMs(): Long?
 
     /** Rows read within the last [maxAgeMs], in GPU index order. */
     fun latest(maxAgeMs: Long): List<GpuAdapter>
@@ -142,10 +173,12 @@ internal class NvidiaSensors(
                 if (a.vendor == "nvidia" && p != null && p != "D0") a.copy(sensors = GpuAdapter.SENSORS_ASLEEP) else a
             }
         }
-        val read = gate.update(nvPowers, nv.map { adapters[it].util }, now, onBattery)
+        val read = gate.update(nvPowers, nv.map { adapters[it].util }, now, onBattery, smi.runningForMs())
         gate.lastChange?.let(log)
         if (read) {
-            smi.request()
+            // On a sample with a GPU reported asleep a running nvidia-smi may
+            // be kept, just after its start, but none is started.
+            smi.request(mayStart = nvPowers.none { it != null && it != "D0" })
             return NvidiaMerge.merge(adapters, smi.latest(intervalMs * 3 + 5000))
         }
         smi.clear()
@@ -230,14 +263,14 @@ internal class NvidiaSmiReader(
     private var closed = false
     private val rows = TreeMap<Int, Pair<Long, GpuAdapter>>()
 
-    override fun request() {
+    override fun request(mayStart: Boolean) {
         val now = clock()
         val stale: LineProcess?
         synchronized(lock) {
             val cur = lp
             if (closed) return
             if (cur == null) {
-                if (exe != null && backoff.mayRun(now)) startLocked(exe, now)
+                if (mayStart && exe != null && backoff.mayRun(now)) startLocked(exe, now)
                 return
             }
             if (now - maxOf(startedAt, lastLineAt) < intervalMs * 3 + 5000) return
@@ -297,6 +330,8 @@ internal class NvidiaSmiReader(
         }
         log("nvidia-smi exited after ${livedMs / 1000} s")
     }
+
+    override fun runningForMs(): Long? = synchronized(lock) { if (lp == null) null else clock() - startedAt }
 
     override fun latest(maxAgeMs: Long): List<GpuAdapter> {
         val now = clock()

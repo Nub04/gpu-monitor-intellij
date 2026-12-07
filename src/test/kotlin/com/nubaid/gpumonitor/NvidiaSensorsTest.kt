@@ -48,18 +48,44 @@ class NvidiaSensorsTest {
     fun `a GPU that falls asleep while read is not queried again until it works`() {
         val g = gate()
         assertTrue(g.update(listOf("D0"), listOf(5.0), 0))
-        assertFalse(g.update(listOf("D3"), listOf(0.0), 1 * s))
+        // nvidia-smi has run for 12 s, past the 10 s in which a sleep state is not trusted.
+        assertFalse(g.update(listOf("D3"), listOf(0.0), 12 * s, readerAgeMs = 12 * s))
         // Woken by something else but idle: still left alone.
-        assertFalse(g.update(listOf("D0"), listOf(0.0), 2 * s))
-        assertTrue(g.update(listOf("D0"), listOf(3.0), 3 * s))
+        assertFalse(g.update(listOf("D0"), listOf(0.0), 14 * s))
+        assertTrue(g.update(listOf("D0"), listOf(3.0), 16 * s))
     }
 
     @Test
-    fun `a sleep state reported while busy still means no query on that sample`() {
+    fun `a sleep state reported while busy, 10 s or more after nvidia-smi started, means no query on that sample`() {
         val g = gate()
         assertTrue(g.update(listOf("D0"), listOf(5.0), 0))
-        assertFalse(g.update(listOf("D3"), listOf(5.0), 1 * s))
-        assertTrue(g.update(listOf("D0"), listOf(5.0), 2 * s))
+        assertFalse(g.update(listOf("D3"), listOf(5.0), 10 * s, readerAgeMs = 10 * s))
+        assertTrue(g.reading)
+        assertTrue(g.update(listOf("D0"), listOf(5.0), 12 * s))
+    }
+
+    @Test
+    fun `a sleep state read in the first 10 s after nvidia-smi starts does not stop it`() {
+        // The power state read right after a start is not reliable.
+        val g = gate()
+        assertTrue(g.update(listOf("D0"), listOf(5.0), 0))
+        assertTrue(g.update(listOf("D3"), listOf(5.0), 2 * s, readerAgeMs = 2 * s))
+        assertTrue(g.update(listOf("D3"), listOf(0.0), 4 * s, readerAgeMs = 4 * s))
+        assertTrue(g.update(listOf("D3"), listOf(0.0), 9 * s, readerAgeMs = 9_999))
+        assertTrue(g.reading)
+        assertNull(g.lastChange)
+        // From 10 s on a sleep state counts again: idle, so the sensors pause.
+        assertFalse(g.update(listOf("D3"), listOf(0.0), 10 * s, readerAgeMs = 10 * s))
+        assertFalse(g.reading)
+        assertEquals("NVIDIA GPU is asleep; sensors left off", g.lastChange)
+    }
+
+    @Test
+    fun `without a running nvidia-smi a sleep state is never passed over`() {
+        val g = gate()
+        assertTrue(g.update(listOf("D0"), listOf(5.0), 0))
+        // nvidia-smi is not running (it exited or was never started): nothing to keep.
+        assertFalse(g.update(listOf("D3"), listOf(5.0), 2 * s, readerAgeMs = null))
     }
 
     @Test
@@ -113,11 +139,13 @@ class NvidiaSensorsTest {
      * for [sleepDelayMs] after the last one lets go, asleep otherwise. Steps
      * of one 2 s sample for [hours]. Returns, per absence of the other
      * program, the time the GPU was awake only because of the plugin: awake
-     * while the other program had not held it within [sleepDelayMs].
+     * while the other program had not held it within [sleepDelayMs]. The GPU
+     * sleeps that long again after the plugin's last read.
      */
     private fun simulate(hours: Int, other: (Long) -> Boolean, onBattery: Boolean? = false, sleepDelayMs: Long = 60 * s): List<Long> {
         val g = gate()
         var smi = false
+        var smiSince = 0L
         var lastHeld = Long.MIN_VALUE / 2
         var lastOther = Long.MIN_VALUE / 2
         val caused = mutableListOf<Long>()
@@ -130,8 +158,9 @@ class NvidiaSensorsTest {
             }
             if (other(t) || smi) lastHeld = t
             val awake = t - lastHeld < sleepDelayMs
-            g.update(listOf(if (awake) "D0" else "D3"), listOf(0.0), t, onBattery)
-            smi = g.reading
+            val read = g.update(listOf(if (awake) "D0" else "D3"), listOf(0.0), t, onBattery, readerAgeMs = if (smi) t - smiSince else null)
+            if (read && !smi) smiSince = t
+            smi = read
             if (awake && t - lastOther >= sleepDelayMs) current += 2 * s
             t += 2 * s
         }
@@ -140,17 +169,55 @@ class NvidiaSensorsTest {
     }
 
     @Test
-    fun `when the other program leaves, the plugin keeps the GPU awake for at most 5 minutes`() {
+    fun `when the other program leaves, the plugin keeps the GPU awake at most 5 minutes plus its sleep delay longer`() {
         // Another program holds the GPU idle for 40 minutes, then leaves for good.
         val caused = simulate(hours = 3, other = { it < 40 * 60 * s })
-        assertTrue("awake because of the plugin: ${caused.map { it / s }} s", caused.all { it <= 300 * s })
+        assertTrue("awake because of the plugin: ${caused.map { it / s }} s", caused.all { it <= 360 * s })
+    }
+
+    /**
+     * Another program holds the GPU, idle, from the start until [leaveMs] and
+     * then leaves for good; the GPU is modelled as in [simulate]. Returns the
+     * time from [leaveMs] until the GPU is asleep.
+     */
+    private fun untilAsleep(leaveMs: Long, sleepDelayMs: Long): Long {
+        val g = gate()
+        var smi = false
+        var smiSince = 0L
+        var lastHeld = Long.MIN_VALUE / 2
+        var t = 0L
+        while (true) {
+            if (t < leaveMs || smi) lastHeld = t
+            val awake = t - lastHeld < sleepDelayMs
+            if (t >= leaveMs && !awake) return t - leaveMs
+            val read = g.update(listOf(if (awake) "D0" else "D3"), listOf(0.0), t, false, readerAgeMs = if (smi) t - smiSince else null)
+            if (read && !smi) smiSince = t
+            smi = read
+            t += 2 * s
+            check(t < leaveMs + 3600 * s) { "still awake an hour after the other program left" }
+        }
     }
 
     @Test
-    fun `repeated visits of another program each cost at most 5 minutes of plugin-caused awake time`() {
+    fun `at the worst moment the plugin keeps the GPU awake 5 minutes plus its sleep delay longer than the other program did`() {
+        // Every leave time in the first 20 minutes, in 2 s steps, for GPUs
+        // that sleep 10, 30 and 60 s after their last reader. Worst when the
+        // other program leaves less than one sleep delay before the paused
+        // sensors' 5 minutes awake: the GPU is still awake, so a 5-minute
+        // read starts, and then the GPU waits its delay once more. Without
+        // the plugin it would sleep one delay after the other program left.
+        for (delay in listOf(10L, 30L, 60L)) {
+            val worst = (0L until 1200L step 2L).maxOf { untilAsleep(it * s, delay * s) }
+            val longer = worst - delay * s
+            assertTrue("sleep delay $delay s: asleep ${worst / s} s after the other program left", longer > 300 * s && longer <= (300 + delay) * s)
+        }
+    }
+
+    @Test
+    fun `repeated visits of another program over 8 hours each cost at most 5 minutes plus the sleep delay of plugin-caused awake time`() {
         // Present for 20 minutes, away for 25, for 8 hours.
         val caused = simulate(hours = 8, other = { it % (45 * 60 * s) < 20 * 60 * s })
-        assertTrue("awake because of the plugin, per absence: ${caused.map { it / s }} s", caused.all { it <= 300 * s })
+        assertTrue("awake because of the plugin, per absence: ${caused.map { it / s }} s", caused.all { it <= 360 * s })
     }
 
     @Test
@@ -183,12 +250,28 @@ class NvidiaSensorsTest {
 
     // ---- NvidiaSensors: the gate, nvidia-smi and the merge together ----
 
-    private class FakeSmi(override val available: Boolean = true, var rows: List<GpuAdapter> = emptyList()) : NvidiaSmiSource {
+    private class FakeSmi(
+        override val available: Boolean = true,
+        var rows: List<GpuAdapter> = emptyList(),
+        val clock: () -> Long = { 0L },
+    ) : NvidiaSmiSource {
         var requests = 0
         var clears = 0
-        override fun request() { requests++ }
+        var starts = 0
+
+        /** When the running nvidia-smi started; null when none runs. */
+        var startedAt: Long? = null
+        override fun request(mayStart: Boolean) {
+            requests++
+            if (startedAt == null && mayStart) {
+                starts++
+                startedAt = clock()
+            }
+        }
+        var endAfterAgeQuery = false
+        override fun runningForMs(): Long? = startedAt?.let { clock() - it }.also { if (endAfterAgeQuery) startedAt = null }
         override fun latest(maxAgeMs: Long): List<GpuAdapter> = rows
-        override fun clear() { clears++; rows = emptyList() }
+        override fun clear() { clears++; rows = emptyList(); startedAt = null }
     }
 
     private val igpu = GpuAdapter(id = 0, name = "iGPU", vendor = "intel", integrated = true, util = 4.0)
@@ -244,6 +327,53 @@ class NvidiaSensorsTest {
         val m = NvidiaSensors(smi, intervalMs = 2000)
         m.apply(listOf(dgpu.copy(util = 0.0)), listOf("D0"), 0)
         assertNull(m.apply(listOf(dgpu.copy(util = 0.0)), listOf("D0"), 30 * s)[0].sensors)
+    }
+
+    @Test
+    fun `a busy GPU whose power state reads asleep just after each start keeps one nvidia-smi`() {
+        // Before, each such reading stopped nvidia-smi and the next sample
+        // started it again: a start every few seconds for as long as the GPU worked.
+        var now = 0L
+        val smi = FakeSmi(rows = listOf(row), clock = { now })
+        val n = NvidiaSensors(smi, intervalMs = 2000)
+        val busy = dgpu.copy(util = 40.0)
+        while (now <= 3600 * s) {
+            // Asleep on the two samples after a start, awake otherwise.
+            val age = smi.runningForMs()
+            val power = if (age != null && age in 1..4 * s) "D3" else "D0"
+            val out = n.apply(listOf(busy), listOf(power), now)
+            assertNull("at ${now / s} s", out[0].sensors)
+            now += 2 * s
+        }
+        assertEquals(1, smi.starts)
+        assertEquals(0, smi.clears)
+    }
+
+    @Test
+    fun `a sleep state just after a start never starts a new nvidia-smi`() {
+        var now = 0L
+        val smi = FakeSmi(rows = listOf(row), clock = { now })
+        val n = NvidiaSensors(smi, intervalMs = 2000)
+        val busy = dgpu.copy(util = 40.0)
+        n.apply(listOf(busy), listOf("D0"), now)
+        assertEquals(1, smi.starts)
+        // It exits at once; the next sample reads asleep.
+        smi.startedAt = null
+        now = 2 * s
+        val out = n.apply(listOf(busy), listOf("D3"), now)
+        assertEquals(1, smi.starts)
+        assertEquals(GpuAdapter.SENSORS_ASLEEP, out[0].sensors)
+        now = 4 * s
+        n.apply(listOf(busy), listOf("D0"), now)
+        assertEquals(2, smi.starts)
+        // Read asleep 2 s after that start: kept. Here it ends between the
+        // age check and the request, and the request starts none.
+        now = 6 * s
+        smi.endAfterAgeQuery = true
+        val requests = smi.requests
+        n.apply(listOf(busy), listOf("D3"), now)
+        assertEquals(requests + 1, smi.requests)
+        assertEquals(2, smi.starts)
     }
 
     @Test

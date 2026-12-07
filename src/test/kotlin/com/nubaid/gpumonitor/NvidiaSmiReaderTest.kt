@@ -2,6 +2,8 @@ package com.nubaid.gpumonitor
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
@@ -152,5 +154,26 @@ class NvidiaSmiReaderTest {
         assertFalse(r.available)
         r.request()
         assertEquals(emptyList<Long>(), pids)
+    }
+
+    @Test
+    fun `a request that may not start nvidia-smi starts none but keeps a running one`() {
+        val r = reader(looping())
+        try {
+            r.request(mayStart = false)
+            Thread.sleep(300)
+            assertFalse(File(dir, "args").exists())
+            assertNull(r.runningForMs())
+            r.request()
+            assertTrue(waitUntil { r.latest(5000).size == 2 })
+            assertNotNull(r.runningForMs())
+            r.request(mayStart = false)
+            assertEquals(1, pids.size)
+            assertTrue(r.latest(5000).isNotEmpty())
+            r.clear()
+            assertNull(r.runningForMs())
+        } finally {
+            r.close()
+        }
     }
 }
