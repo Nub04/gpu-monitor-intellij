@@ -2,23 +2,26 @@
 
 ## 0.2.0
 
-- On Windows the plugin now reads the GPUs with a small bundled helper, `gpumon.exe`, instead of a long-running PowerShell process. Measured on one laptop: 3 MB working set and 0.2 s of CPU in the first minute, against 110 MB and 7 to 8 s for the PowerShell collector. The zip carries the helper for Windows x64 and Windows on Arm.
-- The PowerShell collector stays as the fallback. It runs for the rest of the session when the helper is missing, fails its check, cannot be started, or exits before its first reading. The IDE log says which collector runs and why.
-- Both collectors are copied into a new private folder under the IDE's temp folder, checked against their SHA-256 and held open before every start, and started by absolute path with their own folder as the working directory. PowerShell is started from System32 by its full path; before, `powershell.exe` was started by name, which Windows also looks up in the IDE's current folder.
-- NVIDIA sensors next to the helper come from `nvidia-smi`, under these rules:
+- On Windows the plugin now reads the GPUs with a small bundled helper, `gpumon.exe`, instead of a long-running PowerShell process. Measured on one laptop: 3 MB working set and 0.2 s of CPU in the first minute for `gpumon.exe` alone, against 110 MB and 7 to 8 s for the PowerShell collector, which reads the NVIDIA sensors itself. Not counted for the helper: the `nvidia-smi` the plugin runs next to it while NVIDIA sensors are read. The zip carries the helper for Windows x64 and Windows on Arm.
+- The PowerShell collector stays as the fallback. It runs for the rest of the session when the helper is missing, fails its check, cannot be started, or ends or stalls before its first counter reading. The IDE log says which collector runs and why. It still reads the NVIDIA sensors on every sample, so while it runs it keeps the NVIDIA GPU awake, as before.
+- The helper counts as working only once its first line with counter data arrives (its first line has the adapter list only). It must send its first line within 30 s and its first counter reading within 30 s more, or two sample intervals if longer; otherwise it is ended and the PowerShell collector starts in the same launch, without retries of the helper. A limit that fires more than 5 s late, after the computer slept, waits once more.
+- With the helper the plugin lists the same GPUs as the PowerShell collector, in the same order and under the same keys, on 18 of the 20 adapter cases in the tests and on the case with no adapters; the tests compare every reading. The helper path lists only the adapters the GPU counters know, or each name once when they know none, so the copies Windows Sandbox shows of an NVIDIA GPU are not listed as more GPUs. The two other cases need data the helper does not print (see the README).
+- Both collectors are copied into a new private folder under the IDE's temp folder, checked against their SHA-256 and held open before every start, and started by absolute path with their own folder as the working directory. The folder is its owner's alone (on Windows a single access entry for the current user, nothing inherited; elsewhere 0700), checked before every start. PowerShell is started from System32 by its full path; before, `powershell.exe` was started by name, which Windows also looks up in the IDE's current folder.
+- NVIDIA sensors next to the helper come from `nvidia-smi`, under a rule meant to keep the plugin's own reads from keeping the GPU awake for long:
   - Only `nvidia-smi` at its install paths is run (`System32`, then `NVIDIA Corporation\NVSMI` under Program Files), never one found through `PATH`.
   - It runs only on samples where the helper reports no NVIDIA GPU in a sleep state (D1 to D3). It queries every NVIDIA GPU, so one sleeping GPU is enough to hold it back.
-  - The sensors pause when a GPU is found asleep, or after 30 s without work (under 1 % load) so the GPU can go to sleep.
-  - Paused sensors resume when an NVIDIA GPU does work (1 % or more), or when the power state has been unknown for 10 s.
-  - They also resume when the GPU has stayed awake for 5 minutes in a row while paused: something else keeps it awake, so the pause gains nothing. No idle pause is then tried for 30 minutes.
-  - Without a power state (older Windows, some VMs) the sensors stay on, as before.
+  - The sensors pause when a GPU is found asleep, or after 30 s without work (under 1 % load), also when there is no power state.
+  - Paused sensors resume when an NVIDIA GPU does work (1 % or more). On AC power, or when Windows does not say whether it runs on battery, they also resume for 5 minutes when the GPU has stayed awake for 5 minutes in a row while paused, because another program keeps it awake; the idle pause then applies again. On battery they are read only while the GPU works.
+  - So after another program that kept the GPU awake ends, the plugin's reads keep it awake for at most 5 more minutes, and with no other program for at most the first 30 s.
   - While a GPU sleeps the widget shows `asleep` for it and no sensor values; while sensors are paused the tooltip and dashboard say so.
 - The PowerShell collector loads `nvml.dll` from System32 only, and only when Windows lists an NVIDIA adapter, and looks for `nvidia-smi` at its install paths only.
 - The PowerShell collector now exits as soon as the IDE does, also while a driver query is stuck during its start-up.
+- On Linux and macOS, `nvidia-smi` and `ioreg` are started by absolute path from a fixed list (`/usr/bin`, WSL's `/usr/lib/wsl/lib`, `/usr/local/nvidia/bin`, `/run/current-system/sw/bin`; `/usr/sbin/ioreg`), never through `PATH`. When none exists the sensors are absent.
+- Closing the IDE or unloading the plugin no longer waits for the collector to end: nothing new starts, and the collector is ended and its copy removed on a background thread.
 - Engine names in the dashboard are escaped before they are shown.
 - The Gradle wrapper checks the SHA-256 of the Gradle distribution it downloads.
 - Licensed under the Apache License 2.0 (`LICENSE`, also in the plugin jar).
-- CI builds and smoke-tests the helper on Windows x64 and Windows on Arm, runs the tests on Linux, macOS and Windows x64, starts the helper through the plugin's launch code on both Windows types, and builds the zip.
+- CI builds and smoke-tests the helper on Windows x64 and Windows on Arm, records each build in a `BUILDINFO-<rid>.txt` (commit, ref, run, runner image, SDK, linker, NuGet packages with SHA-512), runs the tests on Linux, macOS and Windows x64 with every test's result in the log, starts the helper through the plugin's launch code on both Windows types, runs the plugin verifier against IntelliJ IDEA 2026.1 and 2026.3.1, and builds the zip with `-PrequireHelpers`, which fails without both helpers. The artifact is named after the commit and holds the zip, the BUILDINFO files and `SHA256SUMS`, which starts with the commit and ref.
 
 ## 0.1.4
 
