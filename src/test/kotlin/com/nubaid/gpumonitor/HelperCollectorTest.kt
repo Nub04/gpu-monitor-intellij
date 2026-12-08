@@ -264,13 +264,13 @@ class HelperCollectorTest {
     }
 
     @Test
-    fun `a helper stuck after its first line is ended at the counter-reading limit and gives way to PowerShell`() {
-        // The IDE's limits. The test fires the counter-reading limit itself, so
+    fun `a helper stuck after its first line is ended at the second-snapshot limit and gives way to PowerShell`() {
+        // The IDE's limits. The test fires the second-snapshot limit itself, so
         // a slow machine changes nothing but how long the first line takes.
         val c = collector(bundle(fake(out = listOf(lines[0]), then = "exec sleep 30")), firstLineTimeoutMs = 30_000, readingLimitMs = 30_000)
         val s = Sink()
         val run = c.start(s)!!
-        // Armed twice: for the first line at the start, then for the first counter reading.
+        // Armed twice: for the first line at the start, then for the second line.
         assertTrue(waitUntil(20_000) { scheduled.get() == 2 })
         fireArmed()
         assertTrue(s.noSnapshot.await(20, TimeUnit.SECONDS))

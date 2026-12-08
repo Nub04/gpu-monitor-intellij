@@ -44,7 +44,7 @@ internal class HelperWatchdog(
         }
     }
 
-    /** The first snapshot with counter data came: no limit from now on. */
+    /** The second line came, with counter data or, when the counter query could not be opened, without: no limit from now on. */
     fun working() = stop()
 
     /** The helper ended or was stopped. */
