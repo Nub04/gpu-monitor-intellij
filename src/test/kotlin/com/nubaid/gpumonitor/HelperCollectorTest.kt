@@ -328,7 +328,7 @@ class HelperCollectorTest {
 
     @Test
     fun `a helper start removes both kinds of folder left by an earlier session, but not this session's`() {
-        fun leftOver(prefix: String) = Files.createTempDirectory(root, prefix).also { Files.writeString(it.resolve("f"), "x") }
+        fun leftOver(prefix: String) = madeByThisAccount(Files.createTempDirectory(root, prefix)).also { Files.writeString(it.resolve("f"), "x") }
         val oldScript = leftOver("gpu-monitor-script-")
         val oldHelper = leftOver("gpu-monitor-helper-")
         val other = leftOver("gpu-monitor-other-")

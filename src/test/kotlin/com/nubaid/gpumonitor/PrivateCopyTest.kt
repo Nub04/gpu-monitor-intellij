@@ -23,6 +23,20 @@ import java.nio.file.attribute.AclEntryPermission
 import java.nio.file.attribute.AclEntryType
 import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.attribute.UserPrincipal
+
+/**
+ * Makes [dir] as the plugin makes its folders where the IDE runs as this
+ * user: owned by the user and the user's alone. A test run elevated on
+ * Windows owns what it creates through the Administrators group; the owner
+ * is set to the user first then, as a session that is not elevated has it.
+ */
+internal fun madeByThisAccount(dir: Path): Path {
+    val me = dir.fileSystem.userPrincipalLookupService.lookupPrincipalByName(System.getProperty("user.name"))
+    if (Files.getOwner(dir, LinkOption.NOFOLLOW_LINKS) != me) Files.setOwner(dir, me)
+    OwnerOnly.restrict(dir)
+    return dir
+}
 
 class PrivateCopyTest {
 
@@ -187,9 +201,9 @@ class PrivateCopyTest {
         assertEquals(before, Files.list(root).use { it.count() })
     }
 
-    /** A folder as an earlier IDE session leaves it: made by that session, holding a file. */
+    /** A folder as an earlier IDE session leaves it: made by that session for this account, holding a file. */
     private fun leftOver(under: Path, prefix: String): Path =
-        Files.createTempDirectory(under, prefix).also { Files.writeString(it.resolve("f"), "x") }
+        madeByThisAccount(Files.createTempDirectory(under, prefix)).also { Files.writeString(it.resolve("f"), "x") }
 
     @Test
     fun `folders left by an earlier session are removed, this session's copy is kept`() {
@@ -234,6 +248,67 @@ class PrivateCopyTest {
         }
     }
 
+    @Test
+    fun `on Linux and macOS the clean-up leaves a plugin folder open to others alone, with what is in it`() {
+        assumeFalse(isWindows)
+        val sub = Files.createTempDirectory(root, "open-")
+        try {
+            val group = leftOver(sub, "gpu-monitor-helper-")
+            val world = leftOver(sub, "gpu-monitor-script-")
+            val private = leftOver(sub, "gpu-monitor-helper-")
+            Files.setPosixFilePermissions(group, PosixFilePermissions.fromString("rwxr-x---"))
+            Files.setPosixFilePermissions(world, PosixFilePermissions.fromString("rwxrwxrwx"))
+            PrivateCopy.deleteStale(sub, PrivateCopy.PLUGIN_PREFIXES)
+            assertTrue("folder its group may open", Files.exists(group.resolve("f")))
+            assertTrue("folder anyone may write to", Files.exists(world.resolve("f")))
+            assertFalse("owner-only folder beside them", Files.exists(private, LinkOption.NOFOLLOW_LINKS))
+        } finally {
+            quietly({ removeTree(sub) })
+        }
+    }
+
+    @Test
+    fun `on Windows the clean-up leaves a plugin folder with another access entry alone, with what is in it`() {
+        assumeTrue("Windows only", onWindows)
+        val sub = Files.createTempDirectory(root, "open-")
+        try {
+            val open = leftOver(sub, "gpu-monitor-helper-")
+            val private = leftOver(sub, "gpu-monitor-script-")
+            val view = Files.getFileAttributeView(open, AclFileAttributeView::class.java)
+            val everyone = open.fileSystem.userPrincipalLookupService.lookupPrincipalByGroupName("Everyone")
+            view.acl = view.acl + AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(everyone)
+                .setPermissions(AclEntryPermission.ADD_FILE, AclEntryPermission.ADD_SUBDIRECTORY).build()
+            PrivateCopy.deleteStale(sub, PrivateCopy.PLUGIN_PREFIXES)
+            assertTrue("folder with another access entry", Files.exists(open.resolve("f")))
+            assertFalse("owner-only folder beside it", Files.exists(private, LinkOption.NOFOLLOW_LINKS))
+        } finally {
+            quietly({ removeTree(sub) })
+        }
+    }
+
+    @Test
+    fun `the clean-up leaves alone a plugin folder that is not this account's`() {
+        val sub = Files.createTempDirectory(root, "not-mine-")
+        val saved = PrivateCopy.currentUser
+        try {
+            val folder = leftOver(sub, "gpu-monitor-helper-")
+            // As when the folder belongs to another account, or to the Administrators group.
+            PrivateCopy.currentUser = { object : UserPrincipal { override fun getName() = "another account" } }
+            PrivateCopy.deleteStale(sub, PrivateCopy.PLUGIN_PREFIXES)
+            assertTrue("owned by someone else", Files.exists(folder.resolve("f")))
+            // The user the IDE runs as cannot be looked up: nothing can be shown to be this account's.
+            PrivateCopy.currentUser = { null }
+            PrivateCopy.deleteStale(sub, PrivateCopy.PLUGIN_PREFIXES)
+            assertTrue("owner unknown", Files.exists(folder.resolve("f")))
+            PrivateCopy.currentUser = saved
+            PrivateCopy.deleteStale(sub, PrivateCopy.PLUGIN_PREFIXES)
+            assertFalse("this account's", Files.exists(folder, LinkOption.NOFOLLOW_LINKS))
+        } finally {
+            PrivateCopy.currentUser = saved
+            quietly({ removeTree(sub) })
+        }
+    }
+
     private val onWindows = System.getProperty("os.name").startsWith("Windows")
 
     /** Runs a test's clean-up so that its own failure cannot hide the test's. */
@@ -268,8 +343,9 @@ class PrivateCopyTest {
 
     /**
      * Links as the clean-up meets them: one named like a plugin folder at the
-     * top of the temp folder, and one inside a plugin folder, each pointing at
-     * a folder outside that holds a file. [make] makes one link.
+     * top of the temp folder, which is not a plugin folder and is left as it
+     * is, and one inside a plugin folder, which is removed itself; each points
+     * at a folder outside that holds a file. [make] makes one link.
      */
     private fun linksAreNotFollowed(realPathFails: Boolean = false, make: (link: Path, target: Path) -> Unit) {
         val sub = Files.createTempDirectory(root, "links-")
@@ -283,7 +359,7 @@ class PrivateCopyTest {
             realPathFails(realPathFails) { CollectorScript.copy(sub, "script".toByteArray()).delete() }
             assertTrue("file behind the top-level link", Files.exists(outsideTop.resolve("f")))
             assertTrue("file behind the link inside a plugin folder", Files.exists(outsideInner.resolve("f")))
-            assertFalse("top-level link left", Files.exists(top, LinkOption.NOFOLLOW_LINKS))
+            assertTrue("top-level link left alone", Files.exists(top, LinkOption.NOFOLLOW_LINKS))
             assertFalse("plugin folder with a link inside left", Files.exists(inner, LinkOption.NOFOLLOW_LINKS))
         } finally {
             quietly({ removeTree(sub) }, { removeTree(outsideTop) }, { removeTree(outsideInner) })

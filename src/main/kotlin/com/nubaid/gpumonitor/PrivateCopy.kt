@@ -18,6 +18,7 @@ import java.nio.file.attribute.AclEntryType
 import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.attribute.UserPrincipal
 import java.io.IOException
 import java.util.EnumSet
 import java.security.MessageDigest
@@ -185,26 +186,48 @@ internal class PrivateCopy private constructor(
 
         /**
          * Remove the folders directly under [root] whose names start with one
-         * of [prefixes] and that an earlier IDE session left behind. A folder
-         * of a copy made in this session and not deleted yet is kept. A link of
-         * any kind (a symbolic link, or on Windows a junction or other reparse
-         * point) is removed itself and never gone through ([deleteTree]).
+         * of [prefixes] and that an earlier IDE session left behind. Only a
+         * folder that is provably one the plugin made for this account is
+         * opened and removed ([thisAccountsOwn]). Anything else with such a
+         * name is left as it is, unopened: a folder that is open to others or
+         * that another account owns (the Administrators group too, as when an
+         * IDE that ran elevated made it), and a link of any kind. A folder of
+         * a copy made in this session and not deleted yet is kept. Inside a
+         * folder that is removed, a link of any kind (a symbolic link, or on
+         * Windows a junction or other reparse point) is removed itself and
+         * never gone through ([deleteTree]).
          */
         fun deleteStale(root: Path, prefixes: Collection<String>) {
             BlockingCheck.check("delete")
             if (!Files.isDirectory(root)) return
             runCatching {
+                // Unknown: nothing can be shown to be this account's, so nothing is removed.
+                val me = currentUser(root) ?: return
                 Files.newDirectoryStream(root) { p -> prefixes.any { p.fileName.toString().startsWith(it) } }.use { s ->
                     s.forEach {
-                        val a = runCatching { Files.readAttributes(it, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
-                            ?: return@forEach
-                        if ((a.isDirectory || a.isSymbolicLink || a.isOther) && it.toAbsolutePath() !in inUse) {
+                        if (it.toAbsolutePath() !in inUse && thisAccountsOwn(it, me)) {
                             deleteTree(it)
                             sayIfLeft(it)
                         }
                     }
                 }
             }
+        }
+
+        /**
+         * Whether [dir] is a folder as the plugin makes them for [me]: a plain
+         * directory, not a link of any kind, owned by [me] and its owner's
+         * alone ([OwnerOnly]), which the plugin sets before it writes into a
+         * folder. Attributes and owner are read without following links,
+         * before the folder is opened. No other account may add anything to
+         * such a folder.
+         */
+        private fun thisAccountsOwn(dir: Path, me: UserPrincipal): Boolean {
+            val a = runCatching { Files.readAttributes(dir, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
+                ?: return false
+            if (!a.isDirectory || a.isSymbolicLink || a.isOther) return false
+            val owner = runCatching { Files.getOwner(dir, LinkOption.NOFOLLOW_LINKS) }.getOrNull() ?: return false
+            return owner == me && OwnerOnly.problem(dir) == null
         }
 
         fun sha256(bytes: ByteArray): String {
@@ -256,6 +279,12 @@ internal class PrivateCopy private constructor(
         /** How a real path is read; tests replace it to play a volume where that fails. */
         @Volatile
         internal var realPath: (Path) -> Path = { it.toRealPath() }
+
+        /** The user the IDE runs as, or null when it cannot be looked up; tests replace it. */
+        @Volatile
+        internal var currentUser: (Path) -> UserPrincipal? = { p ->
+            runCatching { p.fileSystem.userPrincipalLookupService.lookupPrincipalByName(System.getProperty("user.name")) }.getOrNull()
+        }
 
         /**
          * The caller has read [d]'s attributes without following links: not a
