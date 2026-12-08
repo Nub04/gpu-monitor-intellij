@@ -90,15 +90,15 @@ Passes in Windows Sandbox on 2026-12-08: IntelliJ IDEA 2026.1 (build IU-261.2215
 | 0.2.0: helper (`gpumon.exe`) | 1.3 MB (13.7 to 13.8 MB) | 6.0 to 6.1 MB | 3 (6 to 7) | 1.48 to 1.56 s in 14.3 minutes |
 | 0.1.4: PowerShell collector | 52.6 MB (123 MB) | 95.5 MB | 13 (35) | 9.27 s in 13.3 minutes |
 
-Each collector ran from just after the IDE started to the end of the pass, so its CPU time also covers the start-up, the idle and the close. The helper's run is about a minute longer because the close request did not reach the IDE window in the 0.2.0 passes, and the IDE was stopped a minute later.
+Each collector ran from just after the IDE started to the end of the pass, so its CPU time also covers the start-up, the idle and the close. The helper's run is about a minute longer: in the 0.2.0 passes the IDE did not close when asked (nor in the pass without the plugin), and it was stopped a minute later.
 
-With its console host, the helper came to about 8 MB working set and 7.1 to 7.3 MB private, the PowerShell collector to about 60 MB and 97 MB.
+With its console host, the helper came to about 8 MB working set and 7.1 to 7.3 MB private at the median, the PowerShell collector to about 60 MB and 97 MB.
 
 The IDE's JVM heap in use after two forced collections was compared with one pass without the plugin, run in the same session after the two 0.2.0 passes. With 0.2.0 it was about 2 MB higher at the median round and 2.5 MB lower after the idle, and the two 0.2.0 passes agreed within 0.7 MB. The heap moved in steps of a few MB with and without the plugin; 17 rounds are too few to call a trend. With one pass without the plugin, this puts the heap in use within a few MB of no plugin, not a precise cost. The IDE process's private memory was 31 to 37 MB higher with 0.2.0, most of it memory the JVM had set aside for its heap by the first round (570 and 572 MB against 540 MB) rather than heap in use. The JVM sizes that itself, and with one pass without the plugin these passes cannot tell how much of it the plugin causes. The 0.1.4 pass, from another session, is not compared on the IDE side.
 
 In a third, shorter 0.2.0 pass (one round, in the later session), the IDE process was stopped by force with the helper running. `gpumon.exe` and its console host ended by themselves within 0.3 s: they were still there at a check 0.03 s after the stop and gone at the next one, at 0.30 s, and the checks ran every quarter second.
 
-Not measured in these passes: a normal close with 0.2.0 (the close request did not reach the IDE window, in the pass without the plugin too), a forced stop with 0.1.4, 0.2.0's PowerShell fallback (here it would need Smart App Control enforcing), and a machine whose GPU counters work. The 2026-12-07 run above, with an earlier 0.2.0 build, covers a normal close and the PowerShell fallback. Figures vary by machine.
+Not measured in these passes: a normal close with 0.2.0 (the IDE did not close when asked, in the pass without the plugin too), a forced stop with 0.1.4, 0.2.0's PowerShell fallback (here it would need Smart App Control enforcing), and a machine whose GPU counters work. The 2026-12-07 run above, with an earlier 0.2.0 build, covers a normal close and the PowerShell fallback. Figures vary by machine.
 
 `tools/measure-collector.ps1` measures the PowerShell collector's CPU, memory and child-process spawns.
 
