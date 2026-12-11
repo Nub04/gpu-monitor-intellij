@@ -1,0 +1,2 @@
+state: listed
+0_900 | NVIDIA GeForce RTX 3090 | nvidia | discrete | total 24348 | used - | shared -

@@ -1,0 +1,11 @@
+out/
+dist/
+build/
+.gradle/
+.idea/
+.intellijPlatform/
+.kotlin/
+hs_err_*.log
+replay_*.log
+# Prebuilt gpumon.exe helpers given to the build (helpers/<rid>/gpumon.exe).
+/helpers/

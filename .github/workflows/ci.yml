@@ -1,0 +1,342 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'build/**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ startsWith(github.ref, 'refs/tags/') && github.ref || format('{0}:{1}', github.event.pull_request.head.repo.full_name || github.repository, github.head_ref || github.ref_name) }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  DOTNET_SDK_VERSION: '11.0.100'
+  NODE_VERSION: '26'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+
+jobs:
+  # gpumon.exe, built from collector/ as a Native AOT program for each
+  # Windows CPU type, recorded in BUILDINFO-<rid>.txt, smoke-tested on that
+  # CPU and uploaded with its BUILDINFO. The build and the record follow the
+  # VS Code extension's CI, which builds the same helper.
+  helper:
+    name: Helper (${{ matrix.rid }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: windows-11-arm
+            rid: win-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_SDK_VERSION }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Test the build record script
+        run: node --test tools/build-info.test.js
+      - name: Build gpumon.exe
+        shell: pwsh
+        env:
+          RID: ${{ matrix.rid }}
+          # MSBuild's $(OS). Windows sets it already; the Native AOT targets stop with
+          # "Cross-OS native compilation is not supported" without it.
+          OS: Windows_NT
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A folder outside the checkout holding the two source files, with empty
+          # Directory.Build files, so that nothing from parent folders is imported.
+          $work = Join-Path $env:RUNNER_TEMP 'gpumon-build'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Copy-Item collector/gpumon.cs, collector/gpumon.csproj $work
+          foreach ($f in 'Directory.Build.props', 'Directory.Build.targets', 'Directory.Packages.props') {
+            Set-Content -Path (Join-Path $work $f) -Value '<Project />'
+          }
+          Set-Content -Path (Join-Path $work 'Directory.Build.rsp') -Value ''
+          # Exactly the pinned SDK (the runner image has other SDKs installed too).
+          Set-Content -Path (Join-Path $work 'global.json') -Value ('{ "sdk": { "version": "' + $env:DOTNET_SDK_VERSION + '", "rollForward": "disable" } }')
+          # nuget.org only: Native AOT takes Microsoft's ILCompiler package from there.
+          Set-Content -Path (Join-Path $work 'NuGet.config') -Value @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />
+            </packageSources>
+          </configuration>
+          '@
+          Set-Location $work
+          # For BUILDINFO, beside the build folder, out of reach of the SDK's default item
+          # globs: an empty packages folder of its own, so that every package this build
+          # restores can be listed, and a detailed log, which has the linker's command line.
+          $record = Join-Path $env:RUNNER_TEMP 'gpumon-record'
+          New-Item -ItemType Directory -Force $record | Out-Null
+          $env:NUGET_PACKAGES = Join-Path $record 'packages'
+          $log = Join-Path $record 'build.log'
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $sdk -ne $env:DOTNET_SDK_VERSION) { throw "dotnet SDK $sdk, expected $env:DOTNET_SDK_VERSION" }
+          dotnet publish gpumon.csproj -c Release -r $env:RID -o out --nologo -nodeReuse:false -p:UseSharedCompilation=false -p:PublishAot=true "-flp:LogFile=$log;Verbosity=detailed"
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+          Get-FileHash out/gpumon.exe -Algorithm SHA256 | Format-List
+      # BUILDINFO-<rid>.txt: commit, ref, event, run, runner image, SDK, linker and
+      # every NuGet package restored, with gpumon.exe's SHA-256. Also in the job summary.
+      - name: Record the build inputs
+        shell: pwsh
+        env:
+          RID: ${{ matrix.rid }}
+          BUILDINFO_RUNS_ON: ${{ matrix.os }}
+          # Empty unless the event is a pull request, whose GITHUB_SHA is GitHub's test merge.
+          BUILDINFO_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node tools/build-info.js (Join-Path $env:RUNNER_TEMP 'gpumon-build') $env:RID (Join-Path $env:RUNNER_TEMP 'gpumon-record')
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'gpumon-build/out'
+          $files = @(Get-ChildItem -Force $out | ForEach-Object Name)
+          if ($files.Count -ne 1 -or $files[0] -ne 'gpumon.exe') { throw "the output folder holds: $($files -join ', ')" }
+          $psi = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $out 'gpumon.exe'), '--interval 1000 --rows 5 --processes')
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.WorkingDirectory = $out
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $err = $p.StandardError.ReadToEndAsync()
+          $first = $p.StandardOutput.ReadLineAsync()
+          if (-not $first.Wait(15000)) { $p.Kill(); throw 'no line within 15 s' }
+          $line = $first.Result
+          if ($null -eq $line) { throw "exited without a line (exit code $($p.ExitCode)): $($err.Result)" }
+          $obj = $line | ConvertFrom-Json
+          if (-not ($obj.PSObject.Properties.Name -contains 'adapters')) { throw "not a snapshot: $line" }
+          Write-Output "first line: $line"
+          # Read on, so a full pipe never blocks the helper while it exits.
+          $rest = $p.StandardOutput.ReadToEndAsync()
+          $p.StandardInput.Close()
+          if (-not $p.WaitForExit(2000)) { $p.Kill(); throw 'still running 2 s after stdin closed' }
+          if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
+          Write-Output 'exited with code 0 after stdin closed'
+      - name: Put gpumon.exe and its BUILDINFO together
+        shell: pwsh
+        env:
+          RID: ${{ matrix.rid }}
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'gpumon-build'
+          $stage = New-Item -ItemType Directory -Force (Join-Path $work 'artifact')
+          Copy-Item (Join-Path $work 'out/gpumon.exe'), (Join-Path $work "BUILDINFO-$env:RID.txt") $stage
+          Get-ChildItem $stage | Format-Table Name, Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gpumon-${{ matrix.rid }}
+          path: ${{ runner.temp }}/gpumon-build/artifact/
+          if-no-files-found: error
+          retention-days: 14
+
+  # The Gradle tests. On Windows the helper built above is bundled, and
+  # RealHelperTest must start it through the plugin's own launch code. On
+  # Windows on Arm only RealHelperTest runs, as plain JUnit: the IntelliJ
+  # Platform test task stops there because the IDE it downloads declares no
+  # aarch64 launcher.
+  test:
+    name: Test (${{ matrix.os }})
+    needs: helper
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            task: test
+          - os: macos-latest
+            task: test
+          - os: windows-latest
+            rid: win-x64
+            task: test
+          - os: windows-11-arm
+            rid: win-arm64
+            task: realHelperTest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          # The MIT-licensed cache, not the proprietary "enhanced" one.
+          cache-provider: basic
+      - name: Get the helper for this runner
+        if: matrix.rid
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gpumon-${{ matrix.rid }}
+          path: helpers/${{ matrix.rid }}
+      - name: Run the tests
+        shell: bash
+        env:
+          GPUMON_REQUIRE_HELPER_TEST: ${{ matrix.rid && '1' || '' }}
+        run: ./gradlew ${{ matrix.task }} --console=plain
+
+  # The IntelliJ Platform plugin verifier, on the plugin with both helpers,
+  # against the oldest IDE the plugin supports (2026.1) and the newest
+  # release (see pluginVerification in build.gradle.kts). Without the Gradle
+  # cache: the IDEs it downloads are several GB.
+  verify:
+    name: Plugin verifier
+    needs: helper
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # The three IDEs (the one the plugin builds against and the two it is
+      # verified against), downloaded and unpacked, need more room than the
+      # runner has free: the first try ended with "No space left on device".
+      # These preinstalled SDKs are not used here.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gpumon-win-x64
+          path: ${{ runner.temp }}/helpers/win-x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gpumon-win-arm64
+          path: ${{ runner.temp }}/helpers/win-arm64
+      - name: Put the helpers in helpers/
+        run: |
+          for rid in win-x64 win-arm64; do
+            mkdir -p "helpers/$rid"
+            cp "$RUNNER_TEMP/helpers/$rid/gpumon.exe" "helpers/$rid/gpumon.exe"
+          done
+      - name: Verify the plugin
+        run: |
+          ./gradlew verifyPlugin -PrequireHelpers --console=plain
+          df -h /
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: plugin-verifier-report
+          path: build/reports/pluginVerifier
+          if-no-files-found: warn
+          retention-days: 14
+
+  # The plugin zip with both helpers, checked and uploaded with the helpers'
+  # BUILDINFO files and SHA256SUMS, as gpu-monitor-plugin-<short commit>.
+  package:
+    name: Package
+    needs: [helper, test, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          # The MIT-licensed cache, not the proprietary "enhanced" one.
+          cache-provider: basic
+      # Outside the checkout, so that nothing but gpumon.exe reaches helpers/.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gpumon-win-x64
+          path: ${{ runner.temp }}/helpers/win-x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gpumon-win-arm64
+          path: ${{ runner.temp }}/helpers/win-arm64
+      - name: Put the helpers in helpers/
+        run: |
+          for rid in win-x64 win-arm64; do
+            mkdir -p "helpers/$rid"
+            cp "$RUNNER_TEMP/helpers/$rid/gpumon.exe" "helpers/$rid/gpumon.exe"
+          done
+          ls -lR helpers
+      - name: Check that -PrequireHelpers refuses a build without both helpers
+        run: |
+          mkdir -p build/no-helpers
+          if ./gradlew bundleHelpers -PrequireHelpers -PgpumonHelpers=build/no-helpers --console=plain > no-helpers.log 2>&1; then
+            cat no-helpers.log
+            echo "bundleHelpers -PrequireHelpers succeeded without helpers"
+            exit 1
+          fi
+          cat no-helpers.log
+          # Failed for the right reason, not for another one.
+          grep -F -- '-PrequireHelpers: no gpumon.exe (or an empty one) for win-x64, win-arm64' no-helpers.log
+      - name: Build the plugin
+        run: ./gradlew buildPlugin -PrequireHelpers --console=plain
+      - name: Check the zip
+        run: bash tools/check-plugin-zip.sh build/distributions helpers
+      - name: Add each helper's BUILDINFO, after checking it names this helper and commit
+        run: |
+          for rid in win-x64 win-arm64; do
+            info="$RUNNER_TEMP/helpers/$rid/BUILDINFO-$rid.txt"
+            exe=$(sha256sum "helpers/$rid/gpumon.exe" | cut -d' ' -f1)
+            grep -qxF "gpumon.exe sha256: $exe" "$info" || { echo "BUILDINFO-$rid.txt does not name helpers/$rid/gpumon.exe ($exe)"; exit 1; }
+            grep -qxF "commit: $GITHUB_SHA" "$info" || { echo "BUILDINFO-$rid.txt is not from commit $GITHUB_SHA"; exit 1; }
+            cp "$info" build/distributions/
+          done
+      # The commit and ref first, as comment lines, which sha256sum -c skips.
+      - name: Write SHA256SUMS
+        working-directory: build/distributions
+        run: |
+          {
+            echo "# commit $GITHUB_SHA"
+            echo "# ref $GITHUB_REF"
+            sha256sum -- *.zip BUILDINFO-*.txt
+          } > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c --strict SHA256SUMS
+      # Named after the commit, so that packages from different runs cannot be mixed up.
+      - name: Name the artifact
+        id: name
+        run: echo "artifact=gpu-monitor-plugin-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.name.outputs.artifact }}
+          path: |
+            build/distributions/*.zip
+            build/distributions/SHA256SUMS
+            build/distributions/BUILDINFO-*.txt
+          if-no-files-found: error
+          retention-days: 14

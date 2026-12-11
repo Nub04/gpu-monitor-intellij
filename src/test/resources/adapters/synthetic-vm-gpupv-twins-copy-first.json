@@ -1,0 +1,89 @@
+{
+ "description": "Synthetic: built from the documented DXGI_ADAPTER_DESC1, D3DKMT_ADAPTERTYPE and Win32_VideoController shapes, not recorded. VM with two identical RTX 3090s passed through as GPU-PV (WMI shows them as PCI\\VEN_1414&DEV_008E), a display-only copy listed first under the same name and IDs, and every D3DKMT query failing. The counters know both real GPUs.",
+ "dxgi": [
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "vendorId": "0x10DE",
+   "deviceId": "0x2204",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 24348,
+   "sharedMB": 16000,
+   "luidKey": "0_900",
+   "flags": "0x0"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "vendorId": "0x10DE",
+   "deviceId": "0x2204",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 24348,
+   "sharedMB": 16000,
+   "luidKey": "0_901",
+   "flags": "0x0"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "vendorId": "0x10DE",
+   "deviceId": "0x2204",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 24348,
+   "sharedMB": 16000,
+   "luidKey": "0_902",
+   "flags": "0x0"
+  }
+ ],
+ "kmt": [
+  {
+   "luidKey": "0_900",
+   "type": "0x0",
+   "status": -1073741823
+  },
+  {
+   "luidKey": "0_901",
+   "type": "0x0",
+   "status": -1073741823
+  },
+  {
+   "luidKey": "0_902",
+   "type": "0x0",
+   "status": -1073741823
+  }
+ ],
+ "wmi": [
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "pnp": "PCI\\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\\0",
+   "driver": "10.0.10000.1"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "pnp": "PCI\\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\\1",
+   "driver": "10.0.10000.1"
+  }
+ ],
+ "samples": [
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x00000901_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x00000901_phys_0",
+   "value": 700000000
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x00000901_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x00000901_phys_0",
+   "value": 1000000
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x00000902_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x00000902_phys_0",
+   "value": 200000000
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x00000902_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x00000902_phys_0",
+   "value": 1000000
+  }
+ ]
+}

@@ -1,0 +1,66 @@
+{
+ "description": "Synthetic: built from the documented DXGI_ADAPTER_DESC1, D3DKMT_ADAPTERTYPE and Win32_VideoController shapes, not recorded. Hyper-V virtual machine with no GPU: the Basic Render Driver (software) and a display-only software adapter (Hyper-V Video, D3DKMT type Display|Software as recorded for the sandbox) that DXGI names after the render adapter.",
+ "dxgi": [
+  {
+   "name": "Microsoft Basic Render Driver",
+   "vendorId": "0x1414",
+   "deviceId": "0x008C",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 0,
+   "sharedMB": 2047,
+   "luidKey": "0_c2a1",
+   "flags": "0x2"
+  },
+  {
+   "name": "Microsoft Basic Render Driver",
+   "vendorId": "0x1414",
+   "deviceId": "0x008C",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 0,
+   "sharedMB": 2047,
+   "luidKey": "0_c3f0",
+   "flags": "0x0"
+  }
+ ],
+ "kmt": [
+  {
+   "luidKey": "0_c2a1",
+   "type": "0x105"
+  },
+  {
+   "luidKey": "0_c3f0",
+   "type": "0x106"
+  }
+ ],
+ "wmi": [
+  {
+   "name": "Microsoft Hyper-V Video",
+   "pnp": "VMBUS\\{DA0A7802-E377-4AAC-8E77-0558EB1073F8}\\{5620E0C7-8062-4DCE-AEB7-520C7EF76171}",
+   "driver": "10.0.10000.1"
+  },
+  {
+   "name": "Microsoft Basic Display Adapter",
+   "pnp": "PCI\\VEN_1234&DEV_1111&SUBSYS_11001AF4&REV_02\\0",
+   "driver": "10.0.10000.1"
+  },
+  {
+   "name": "Microsoft Remote Display Adapter",
+   "pnp": "SWD\\REMOTEDISPLAYENUM\\RDPIDD_INDIRECTDISPLAY&SESSIONID_0002",
+   "driver": "10.0.10000.1"
+  }
+ ],
+ "samples": [
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0000c2a1_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x0000c2a1_phys_0",
+   "value": 0
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0000c2a1_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x0000c2a1_phys_0",
+   "value": 8192
+  }
+ ]
+}

@@ -1,0 +1,2 @@
+state: listed
+0_2f9b1 | NVIDIA GeForce RTX Laptop GPU | nvidia | discrete | total 8192 | used - | shared -

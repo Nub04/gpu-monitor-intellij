@@ -1,0 +1,150 @@
+{
+ "description": "The recorded host data with the USB display copy of the iGPU (0_2ea9776a) moved to the front of the DXGI list. Derived from recorded-host-laptop.json.",
+ "dxgi": [
+  {
+   "name": "Intel(R) Arc(TM) Graphics",
+   "vendorId": "0x8086",
+   "deviceId": "0x1001",
+   "subSysId": "0x00000000",
+   "revision": 3,
+   "dedicatedMB": 128,
+   "sharedMB": 16384,
+   "luidKey": "0_2ea9776a",
+   "flags": "0x0"
+  },
+  {
+   "name": "Intel(R) Arc(TM) Graphics",
+   "vendorId": "0x8086",
+   "deviceId": "0x1001",
+   "subSysId": "0x00000000",
+   "revision": 3,
+   "dedicatedMB": 128,
+   "sharedMB": 16384,
+   "luidKey": "0_111de",
+   "flags": "0x0"
+  },
+  {
+   "name": "NVIDIA GeForce RTX Laptop GPU",
+   "vendorId": "0x10DE",
+   "deviceId": "0x2001",
+   "subSysId": "0x00000000",
+   "revision": 161,
+   "dedicatedMB": 8192,
+   "sharedMB": 16384,
+   "luidKey": "0_116ab",
+   "flags": "0x0"
+  },
+  {
+   "name": "Microsoft Basic Render Driver",
+   "vendorId": "0x1414",
+   "deviceId": "0x008C",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 0,
+   "sharedMB": 16384,
+   "luidKey": "0_11652",
+   "flags": "0x2"
+  }
+ ],
+ "kmt": [
+  {
+   "luidKey": "0_2ea9776a",
+   "type": "0x342",
+   "names": "Display,IndirectDisplay,ACG,SetTimings"
+  },
+  {
+   "luidKey": "0_116ab",
+   "type": "0x2313",
+   "names": "Render,Display,HybridDiscrete,ACG,SetTimings,RuntimePM"
+  },
+  {
+   "luidKey": "0_111de",
+   "type": "0x232b",
+   "names": "Render,Display,Post,HybridIntegrated,ACG,SetTimings,RuntimePM"
+  },
+  {
+   "luidKey": "0_11652",
+   "type": "0x105",
+   "names": "Render,Software,ACG"
+  }
+ ],
+ "wmi": [
+  {
+   "name": "NVIDIA GeForce RTX Laptop GPU",
+   "pnp": "PCI\\VEN_10DE&DEV_2001&SUBSYS_00000000&REV_A1\\0",
+   "driver": "31.0.15.1001"
+  },
+  {
+   "name": "Intel(R) Arc(TM) Graphics",
+   "pnp": "PCI\\VEN_8086&DEV_1001&SUBSYS_00000000&REV_03\\1",
+   "driver": "31.0.101.1001"
+  },
+  {
+   "name": "USB Display Adapter",
+   "pnp": "USB\\VID_0000&PID_0000\\2",
+   "driver": "1.0.0.1"
+  }
+ ],
+ "samples": [
+  {
+   "path": "\\gpu engine(pid_19272_luid_0x00000000_0x000111de_phys_0_eng_0_engtype_3d)\\utilization percentage",
+   "instance": "pid_19272_luid_0x00000000_0x000111de_phys_0_eng_0_engtype_3d",
+   "value": 0.2286384218823178
+  },
+  {
+   "path": "\\gpu engine(pid_24880_luid_0x00000000_0x000111de_phys_0_eng_0_engtype_3d)\\utilization percentage",
+   "instance": "pid_24880_luid_0x00000000_0x000111de_phys_0_eng_0_engtype_3d",
+   "value": 0.3077109411094277
+  },
+  {
+   "path": "\\gpu engine(pid_27156_luid_0x00000000_0x000111de_phys_0_eng_0_engtype_3d)\\utilization percentage",
+   "instance": "pid_27156_luid_0x00000000_0x000111de_phys_0_eng_0_engtype_3d",
+   "value": 0.29924065247741594
+  },
+  {
+   "path": "\\gpu engine(pid_34820_luid_0x00000000_0x00011652_phys_0_eng_1_engtype_3d)\\utilization percentage",
+   "instance": "pid_34820_luid_0x00000000_0x00011652_phys_0_eng_1_engtype_3d",
+   "value": 0.37270259500551806
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x000111de_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x000111de_phys_0",
+   "value": 0
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x00011652_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x00011652_phys_0",
+   "value": 0
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x000116ab_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x000116ab_phys_0",
+   "value": 391168000
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x000145b5_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x000145b5_phys_0",
+   "value": 0
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x000111de_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x000111de_phys_0",
+   "value": 1783169024
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x00011652_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x00011652_phys_0",
+   "value": 8192
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x000116ab_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x000116ab_phys_0",
+   "value": 111050752
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x000145b5_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x000145b5_phys_0",
+   "value": 65536
+  }
+ ]
+}

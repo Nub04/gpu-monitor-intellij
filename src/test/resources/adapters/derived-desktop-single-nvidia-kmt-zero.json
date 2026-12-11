@@ -1,0 +1,56 @@
+{
+ "description": "D3DKMT reports success but type 0x0 for every adapter. Derived from synthetic-desktop-single-nvidia.json.",
+ "dxgi": [
+  {
+   "name": "NVIDIA GeForce RTX 4070",
+   "vendorId": "0x10DE",
+   "deviceId": "0x2786",
+   "subSysId": "0x51621462",
+   "revision": 161,
+   "dedicatedMB": 11994,
+   "sharedMB": 16330,
+   "luidKey": "0_e8f1",
+   "flags": "0x0"
+  },
+  {
+   "name": "Microsoft Basic Render Driver",
+   "vendorId": "0x1414",
+   "deviceId": "0x008C",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 0,
+   "sharedMB": 16330,
+   "luidKey": "0_e9b2",
+   "flags": "0x2"
+  }
+ ],
+ "kmt": [
+  {
+   "luidKey": "0_e8f1",
+   "type": "0x0"
+  },
+  {
+   "luidKey": "0_e9b2",
+   "type": "0x0"
+  }
+ ],
+ "wmi": [
+  {
+   "name": "NVIDIA GeForce RTX 4070",
+   "pnp": "PCI\\VEN_10DE&DEV_2786&SUBSYS_51621462&REV_A1\\0",
+   "driver": "31.0.15.1002"
+  }
+ ],
+ "samples": [
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0000e8f1_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x0000e8f1_phys_0",
+   "value": 1250000000
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0000e8f1_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x0000e8f1_phys_0",
+   "value": 60000000
+  }
+ ]
+}

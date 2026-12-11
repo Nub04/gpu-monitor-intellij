@@ -1,0 +1,68 @@
+{
+ "description": "Without counter samples for the GPU-PV LUIDs, as in the recorded sandbox. Derived from synthetic-vm-gpupv-twins-copy-first.json.",
+ "dxgi": [
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "vendorId": "0x10DE",
+   "deviceId": "0x2204",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 24348,
+   "sharedMB": 16000,
+   "luidKey": "0_900",
+   "flags": "0x0"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "vendorId": "0x10DE",
+   "deviceId": "0x2204",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 24348,
+   "sharedMB": 16000,
+   "luidKey": "0_901",
+   "flags": "0x0"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "vendorId": "0x10DE",
+   "deviceId": "0x2204",
+   "subSysId": "0x00000000",
+   "revision": 0,
+   "dedicatedMB": 24348,
+   "sharedMB": 16000,
+   "luidKey": "0_902",
+   "flags": "0x0"
+  }
+ ],
+ "kmt": [
+  {
+   "luidKey": "0_900",
+   "type": "0x0",
+   "status": -1073741823
+  },
+  {
+   "luidKey": "0_901",
+   "type": "0x0",
+   "status": -1073741823
+  },
+  {
+   "luidKey": "0_902",
+   "type": "0x0",
+   "status": -1073741823
+  }
+ ],
+ "wmi": [
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "pnp": "PCI\\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\\0",
+   "driver": "10.0.10000.1"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "pnp": "PCI\\VEN_1414&DEV_008E&SUBSYS_00000000&REV_00\\1",
+   "driver": "10.0.10000.1"
+  }
+ ],
+ "samples": []
+}

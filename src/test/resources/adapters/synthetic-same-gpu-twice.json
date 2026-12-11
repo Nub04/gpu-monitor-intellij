@@ -1,0 +1,84 @@
+{
+ "description": "Synthetic: built from the documented DXGI_ADAPTER_DESC1, D3DKMT_ADAPTERTYPE and Win32_VideoController shapes, not recorded. Laptop where DXGI reports the dGPU three times: twice under its own LUID (two spellings of the name) and once more under a second LUID with a shorter name and the same PCI vendor/device/subsystem. D3DKMT gave no adapter types, and WMI lists one physical NVIDIA device.",
+ "dxgi": [
+  {
+   "name": "Intel(R) UHD Graphics",
+   "vendorId": "0x8086",
+   "deviceId": "0xA7A8",
+   "subSysId": "0x0B141028",
+   "revision": 4,
+   "dedicatedMB": 128,
+   "sharedMB": 7962,
+   "luidKey": "0_1a2b0",
+   "flags": "0x0"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+   "vendorId": "0x10DE",
+   "deviceId": "0x28A1",
+   "subSysId": "0x0B141028",
+   "revision": 161,
+   "dedicatedMB": 5921,
+   "sharedMB": 7962,
+   "luidKey": "0_1a5c4",
+   "flags": "0x0"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 4050 Laptop",
+   "vendorId": "0x10DE",
+   "deviceId": "0x28A1",
+   "subSysId": "0x0B141028",
+   "revision": 161,
+   "dedicatedMB": 5921,
+   "sharedMB": 7962,
+   "luidKey": "0_7f31e2",
+   "flags": "0x0"
+  },
+  {
+   "name": "NVIDIA  GeForce RTX 4050 Laptop GPU ",
+   "vendorId": "0x10DE",
+   "deviceId": "0x28A1",
+   "subSysId": "0x0B141028",
+   "revision": 161,
+   "dedicatedMB": 5921,
+   "sharedMB": 7962,
+   "luidKey": "0_1a5c4",
+   "flags": "0x0"
+  }
+ ],
+ "kmt": null,
+ "wmi": [
+  {
+   "name": "Intel(R) UHD Graphics",
+   "pnp": "PCI\\VEN_8086&DEV_A7A8&SUBSYS_0B141028&REV_04\\0",
+   "driver": "32.0.101.6078"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+   "pnp": "PCI\\VEN_10DE&DEV_28A1&SUBSYS_0B141028&REV_A1\\0",
+   "driver": "31.0.15.1002"
+  }
+ ],
+ "samples": [
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0001a2b0_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x0001a2b0_phys_0",
+   "value": 0
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0001a2b0_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x0001a2b0_phys_0",
+   "value": 501000000
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0001a5c4_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x0001a5c4_phys_0",
+   "value": 210000000
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0001a5c4_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x0001a5c4_phys_0",
+   "value": 40000000
+  }
+ ]
+}

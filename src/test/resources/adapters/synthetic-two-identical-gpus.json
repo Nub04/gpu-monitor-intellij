@@ -1,0 +1,71 @@
+{
+ "description": "Synthetic: built from the documented DXGI_ADAPTER_DESC1, D3DKMT_ADAPTERTYPE and Win32_VideoController shapes, not recorded. Workstation with two identical RTX 3090 cards: same PCI vendor/device/subsystem and name, different LUIDs. Both are real.",
+ "dxgi": [
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "vendorId": "0x10DE",
+   "deviceId": "0x2204",
+   "subSysId": "0x38801028",
+   "revision": 161,
+   "dedicatedMB": 24348,
+   "sharedMB": 32700,
+   "luidKey": "0_d01c",
+   "flags": "0x0"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "vendorId": "0x10DE",
+   "deviceId": "0x2204",
+   "subSysId": "0x38801028",
+   "revision": 161,
+   "dedicatedMB": 24348,
+   "sharedMB": 32700,
+   "luidKey": "0_d4e8",
+   "flags": "0x0"
+  }
+ ],
+ "kmt": [
+  {
+   "luidKey": "0_d01c",
+   "type": "0x303"
+  },
+  {
+   "luidKey": "0_d4e8",
+   "type": "0x301"
+  }
+ ],
+ "wmi": [
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "pnp": "PCI\\VEN_10DE&DEV_2204&SUBSYS_38801028&REV_A1\\0",
+   "driver": "31.0.15.1002"
+  },
+  {
+   "name": "NVIDIA GeForce RTX 3090",
+   "pnp": "PCI\\VEN_10DE&DEV_2204&SUBSYS_38801028&REV_A1\\1",
+   "driver": "31.0.15.1002"
+  }
+ ],
+ "samples": [
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0000d01c_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x0000d01c_phys_0",
+   "value": 900000000
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0000d01c_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x0000d01c_phys_0",
+   "value": 1000000
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0000d4e8_phys_0)\\dedicated usage",
+   "instance": "luid_0x00000000_0x0000d4e8_phys_0",
+   "value": 300000000
+  },
+  {
+   "path": "\\gpu adapter memory(luid_0x00000000_0x0000d4e8_phys_0)\\shared usage",
+   "instance": "luid_0x00000000_0x0000d4e8_phys_0",
+   "value": 1000000
+  }
+ ]
+}

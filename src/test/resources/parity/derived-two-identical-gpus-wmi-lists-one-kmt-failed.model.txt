@@ -1,0 +1,3 @@
+state: listed
+0_d01c | NVIDIA GeForce RTX 3090 | nvidia | discrete | total 24348 | used 858 | shared 1
+0_d4e8 | NVIDIA GeForce RTX 3090 | nvidia | discrete | total 24348 | used 286 | shared 1
